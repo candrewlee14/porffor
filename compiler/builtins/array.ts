@@ -184,6 +184,17 @@ export const __Array_prototype_push = function (this: any[], ...items: any[]) {
   return newLen;
 };
 
+// 23.1.3.36 Array.prototype.values ()
+// https://tc39.es/ecma262/#sec-array.prototype.values
+export const __Array_prototype_values = function (this: any[]) {
+  const iterator: object = {};
+  iterator.__porf_target = this;
+  iterator.__porf_index = 0;
+  iterator.next = __Porffor_iterator_arrayNext;
+  iterator[Symbol.iterator] = __Porffor_iterator_self;
+  return iterator;
+};
+
 export const __Porffor_array_spread = (arr: any[], src: any) => {
   let len: i32 = arr.length;
 

@@ -1201,6 +1201,7 @@ const irBuiltinHelpers = (scope, name, def) => ({
   makeString: str => makeString(scope, str),
   usesAnyType,
   hasFunc: name => funcIndex[name] != null,
+  hasGlobal: name => name in globals,
   onFinalize,
   remapData: id => {
     if (def.funcData && Object.hasOwn(def.funcData, id)) {

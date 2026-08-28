@@ -52,7 +52,7 @@ export const BuiltinVars = ({ builtinFuncs }) => {
       params: [],
       retType: T.ptr,
       returnType: TYPES.object,
-      body: ({ includeBuiltin, funcRefPtr, global, makeString, globalThisUserSync, onFinalize, hasFunc }) => {
+      body: ({ includeBuiltin, funcRefPtr, global, makeString, globalThisUserSync, onFinalize, hasFunc, hasGlobal }) => {
         if (globalThis.precompile) return [ Return(Const(T.ptr, 0)) ];
 
         includeBuiltin('__Porffor_object_new');
@@ -95,6 +95,12 @@ export const BuiltinVars = ({ builtinFuncs }) => {
         };
 
         includeBuiltin('__Porffor_object_fastAdd');
+        const wellKnownKey = x => {
+          const name = x.slice(2);
+          includeBuiltin('Symbol');
+          return global(`#wellknown_${name}`, T.jsval, Call('Symbol', [ makeString(`Symbol.${name}`) ], T.jsval));
+        };
+
         const emitProp = (out, x, d) => {
           const key = prefix + x;
           const value = propValue(key, d);
@@ -110,7 +116,7 @@ export const BuiltinVars = ({ builtinFuncs }) => {
           if (d.enumerable) flags |= 0b0100;
           if (d.writable) flags |= 0b1000;
 
-          out.push(Call('__Porffor_object_fastAdd', [ obj, makeString(x), value, Const(T.i32, flags) ], T.none));
+          out.push(Call('__Porffor_object_fastAdd', [ obj, x.startsWith('@@') ? wellKnownKey(x) : makeString(x), value, Const(T.i32, flags) ], T.none));
         };
 
         if (lazyKind && Prefs.lazyObjects) {
@@ -121,6 +127,12 @@ export const BuiltinVars = ({ builtinFuncs }) => {
             adds.length = 0;
             for (const x in props) {
               const key = prefix + x;
+              if (x.startsWith('@@')) {
+                // nothing can observe it unless the program names the symbol
+                if (!hasGlobal(`#wellknown_${x.slice(2)}`)) continue;
+                emitProp(adds, x, props[x]);
+                continue;
+              }
               if (lazyKind === 'proto') {
                 if (key in builtinFuncs) {
                   if (builtinFuncs[getName].__full) includeBuiltin(key);
@@ -288,6 +300,13 @@ export const BuiltinVars = ({ builtinFuncs }) => {
     wellKnownSymbolProps[x].value.type = TYPES.symbol;
   }
 
+  // a symbol-keyed prototype method, aliasing an existing builtin function
+  const symbolMethod = name => {
+    const value = (_scope, { funcRefPtr }) => Box(funcRefPtr(name), Const(T.i32, TYPES.function));
+    value.type = TYPES.function;
+    return { value, writable: true, enumerable: false, configurable: true };
+  };
+
   // automatically generate objects for prototypes
   for (const x of builtinFuncKeys.reduce((acc, x) => {
     const ind = x.indexOf('_prototype_');
@@ -313,7 +332,11 @@ export const BuiltinVars = ({ builtinFuncs }) => {
     // per spec Array.prototype is an array exotic object with length = 0
     if (x === '__Array_prototype') {
       props.length = { value: 0, writable: true, configurable: false };
+
+      // Array.prototype[@@iterator] is Array.prototype.values
+      props['@@iterator'] = symbolMethod('__Array_prototype_values');
     }
+
 
     // add constructor for constructors
     const name = x.slice(2, x.indexOf('_', 2));

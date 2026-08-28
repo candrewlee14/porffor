@@ -1,5 +1,10 @@
 import type {} from './porffor.d.ts';
 
+// %IteratorPrototype%[@@iterator]: an iterator is its own iterable
+export const __Porffor_iterator_self = function (this: any) {
+  return this;
+};
+
 // 7.4.2 GetIterator (obj, hint)
 // https://tc39.es/ecma262/#sec-getiterator
 // the builtin iterable types are handled inline by codegen, this is the generic fallback
@@ -52,3 +57,24 @@ export const __Porffor_iterator_nextValue = (iterator: any, value: any): any => 
 
   return result;
 };
+
+// a real iterator object over an array-like, for the @@iterator methods of the builtin
+// iterable types. porffor iterates those inline by type, so this exists for user code that
+// reaches for the protocol itself
+export const __Porffor_iterator_arrayNext = function (this: any): object {
+  const target: any[] = this.__porf_target;
+  const index: i32 = this.__porf_index;
+
+  const result: object = {};
+  if (index >= target.length) {
+    result.value = undefined;
+    result.done = true;
+    return result;
+  }
+
+  this.__porf_index = index + 1;
+  result.value = target[index];
+  result.done = false;
+  return result;
+};
+
