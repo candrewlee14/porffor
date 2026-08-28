@@ -331,6 +331,9 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
   const loopStack = [];
   const breakStack = [];
   let activeTryDepth = 0;
+  // try nesting at each labelled block/loop, so a break/continue that leaves try frames
+  // can unwind porf_try_depth the way return does
+  const labelTryDepth = new Map();
   let usedLabels = new Set();
 
   const paren = (s, p, need) => p < need ? `(${s})` : s;
@@ -619,6 +622,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
         else emit(`${ind()}while (1) {\n`);
         loopStack.push(label);
         breakStack.push(label);
+        if (label) labelTryDepth.set(label, activeTryDepth);
         depth++;
         renderStmts(stmts);
         if (label && usedLabels.has(label + '_c')) emit(`${ind()}${sanitize(label)}_c:;\n`);
@@ -632,6 +636,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
 
       case K.Break:
         if (node[N_A] && node[N_A] !== breakStack[breakStack.length - 1]) {
+          unwindTries(node[N_A]);
           usedLabels.add(node[N_A] + '_b');
           emit(`${ind()}goto ${sanitize(node[N_A])}_b;\n`);
         } else emit(`${ind()}break;\n`);
@@ -639,6 +644,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
 
       case K.Continue:
         if (node[N_A] && node[N_A] !== loopStack[loopStack.length - 1]) {
+          unwindTries(node[N_A]);
           usedLabels.add(node[N_A] + '_c');
           emit(`${ind()}goto ${sanitize(node[N_A])}_c;\n`);
         } else emit(`${ind()}continue;\n`);
@@ -646,6 +652,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
 
       case K.Block: {
         if (node[N_A].length === 0 && !node[N_B]) return;
+        if (node[N_B]) labelTryDepth.set(node[N_B], activeTryDepth);
         emit(`${ind()}{\n`);
         depth++; renderStmts(node[N_A]); depth--;
         emit(`${ind()}}\n`);
@@ -781,12 +788,20 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
     }
   };
 
+  const unwindTries = label => {
+    const target = labelTryDepth.get(label);
+    if (target == null) return;
+    const leaving = activeTryDepth - target;
+    if (leaving > 0) emit(`${ind()}porf_try_depth -= ${leaving};\n`);
+  };
+
   const renderFunc = f => {
     const ret = CT[f.retType];
     const params = f.params.map(p => `${CT[p.type]} ${sanitize(p.name)}`).join(', ');
     emit(`${NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ''}${ret} ${fnSym(f)}(${params || 'void'}) {\n`);
     depth = 1;
     activeTryDepth = 0;
+    labelTryDepth.clear();
     loopStack.length = 0;
     usedLabels = new Set();
     if (needsCoro(f)) emit(`  porf_coro_prologue();\n`);

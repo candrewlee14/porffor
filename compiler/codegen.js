@@ -924,6 +924,16 @@ const generateYield = (scope, decl) => {
 const generateReturn = (scope, decl) => {
   const arg = decl.argument ?? DEFAULT_VALUE;
 
+  // inside a try with a finalizer: record the pending return and leave the try frames, the
+  // finalizer re-issues it
+  const pendingFinally = scope.finallyStack?.at(-1);
+  if (pendingFinally) {
+    setLocalWithType(scope, pendingFinally.valueName, false, arg);
+    stmt(scope, Assign(Local(pendingFinally.stateName, T.i32), Const(T.i32, 1)));
+    stmt(scope, Break(pendingFinally.label));
+    return;
+  }
+
   // void IR retType (distinct from porffor returnType): evaluate arg for effects only
   if (scope.retType === T.none) {
     if (arg.type !== 'Identifier') exprStmt(scope, generate(scope, arg));
@@ -3784,15 +3794,28 @@ const consumePendingLabels = (scope, d) => {
   pendingLabels = [];
 };
 
+// a break/continue leaving a try with a finalizer has to run it first: record the pending jump
+// and let the finalizer re-issue it (which re-enters here, so nested finalizers all run)
+const emitLoopJump = (scope, kind, target) => {
+  const pending = scope.finallyStack?.at(-1);
+  if (pending && depth.indexOf(target) < pending.depth) {
+    const state = 3 + pending.jumps.push({ kind, target }) - 1;
+    stmt(scope, Assign(Local(pending.stateName, T.i32), Const(T.i32, state)));
+    stmt(scope, Break(pending.label));
+    return;
+  }
+
+  if (kind === 'break') stmt(scope, Break(target.brk));
+    else stmt(scope, target.contViaBreak ? Break(target.cont) : Continue(target.cont));
+};
+
 const generateBreak = (scope, decl) => {
-  const target = decl.label ? scope.labels.get(decl.label.name) : getNearestLoop();
-  stmt(scope, Break(target.brk));
+  emitLoopJump(scope, 'break', decl.label ? scope.labels.get(decl.label.name) : getNearestLoop());
   return valUndefined();
 };
 
 const generateContinue = (scope, decl) => {
-  const target = decl.label ? scope.labels.get(decl.label.name) : getNearestLoop(LOOP_TYPES);
-  stmt(scope, target.contViaBreak ? Break(target.cont) : Continue(target.cont));
+  emitLoopJump(scope, 'continue', decl.label ? scope.labels.get(decl.label.name) : getNearestLoop(LOOP_TYPES));
   return valUndefined();
 };
 
@@ -3835,14 +3858,7 @@ const generateThrow = (scope, decl) => {
   stmt(scope, Throw(generate(scope, decl.argument)));
 };
 
-const generateTry = (scope, decl) => {
-  // todo: handle control-flow pre-exit for finally
-  // "Immediately before a control-flow statement (return, throw, break, continue) is executed in the try block or catch block."
-  // as in the old backend, break/continue/return out of the try/catch - and an uncaught
-  // throw (no handler, or a rethrow from catch) - bypass the finalizer.
-
-  const fin = decl.finalizer ? collect(scope, () => genStmt(scope, decl.finalizer)) : null;
-
+const generateTryCatch = (scope, decl) => {
   const tryBody = collect(scope, () => genStmt(scope, decl.block));
 
   const tmpName = '#catch_tmp' + (scope.catchId = (scope.catchId ?? 0) + 1);
@@ -3859,8 +3875,54 @@ const generateTry = (scope, decl) => {
   } else {
     stmt(scope, Try(tryBody, tmpName, [ Throw(Local(tmpName, T.jsval)) ]));
   }
+};
 
-  if (fin) for (const s of fin) stmt(scope, s);
+// a finalizer runs on every way out of the try/catch, so record what the block was doing when
+// it left (falling off the end, returning, or throwing) and re-issue it once the finalizer has
+// run. `return` inside the block is redirected via scope.finallyStack (see generateReturn)
+const generateTryFinally = (scope, decl) => {
+  const id = uniqId();
+  const stateName = '#fin_state' + id;
+  const valueName = '#fin_value' + id;
+  const escName = '#fin_esc' + id;
+  allocVar(scope, stateName, false, T.i32);
+  allocVar(scope, valueName);
+  allocVar(scope, escName);
+
+  const L = fresh(scope);
+  stmt(scope, Assign(Local(stateName, T.i32), Const(T.i32, 0)));
+
+  const pending = { label: L, stateName, valueName, depth: depth.length, jumps: [] };
+  (scope.finallyStack ??= []).push(pending);
+  const guarded = collect(scope, () => generateTryCatch(scope, decl));
+  scope.finallyStack.pop();
+
+  // anything still escaping - no handler, or a throw from the handler - lands here
+  const onThrow = collect(scope, () => {
+    stmt(scope, Assign(Local(stateName, T.i32), Const(T.i32, 2)));
+    stmt(scope, Assign(Local(valueName, T.jsval), Local(escName, T.jsval)));
+  });
+
+  stmt(scope, BlockStmt([ Try(guarded, escName, onThrow) ], L));
+
+  genStmt(scope, decl.finalizer);
+
+  // a return/throw inside the finalizer itself wins, so only re-issue if it fell through
+  emitIf(scope, Bin('==', T.i32, Local(stateName, T.i32), Const(T.i32, 2)),
+    () => stmt(scope, Throw(Local(valueName, T.jsval))));
+  emitIf(scope, Bin('==', T.i32, Local(stateName, T.i32), Const(T.i32, 1)),
+    () => generateReturn(scope, { argument: identNode(valueName) }));
+
+  for (let i = 0; i < pending.jumps.length; i++) {
+    const { kind, target } = pending.jumps[i];
+    emitIf(scope, Bin('==', T.i32, Local(stateName, T.i32), Const(T.i32, 3 + i)),
+      () => emitLoopJump(scope, kind, target));
+  }
+};
+
+const generateTry = (scope, decl) => {
+  if (!decl.finalizer) return generateTryCatch(scope, decl);
+  return generateTryFinally(scope, decl);
 };
 
 const generateMeta = (scope, decl) => {
