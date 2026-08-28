@@ -204,6 +204,22 @@ export const __Porffor_array_spread = (arr: any[], src: any) => {
 
     case Porffor.TYPES.__porffor_asyncgenerator:
       throw new TypeError('Cannot spread async generator');
+
+    case Porffor.TYPES.object: {
+      // no inline iteration for plain objects: spread is iterator-protocol only, so this
+      // throws for an array-like without @@iterator, as it should
+      const iterator: any = __Porffor_iterator_get(src);
+      while (true) {
+        const result: any = __Porffor_iterator_next(iterator);
+        if (result.done) break;
+
+        arr[len] = result.value;
+        len++;
+      }
+
+      arr.length = len;
+      return len;
+    }
   }
 
   const srcLen: i32 = src.length;
