@@ -4281,6 +4281,15 @@ const generateClass = (scope, decl) => {
   for (const x of body) {
     if (x.type === 'PropertyDefinition' && !x.static && x.value) {
       bindClassFieldInitializerThis(x.value, constructorDecl);
+
+      // the initialiser's captures were resolved against its own implicit function scope
+      // (see semantic.js), so hand them to the constructor that actually runs it
+      const fieldFunc = x._fieldFunc;
+      if (fieldFunc?._captures) {
+        constructorDecl._captures ??= Object.create(null);
+        Object.assign(constructorDecl._captures, fieldFunc._captures);
+      }
+      if (fieldFunc?._closurePassThrough) constructorDecl._closurePassThrough = true;
     }
   }
 

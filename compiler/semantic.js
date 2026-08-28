@@ -502,6 +502,10 @@ const annotate = (node, parent = null, key = null) => {
   let openedScope = false;
   let openedFunc = false;
   if (node._variables || node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    // re-point at the enclosing function as annotate sees it: same as analyze everywhere except
+    // inside a field initialiser, where the implicit scope now sits in between
+    if (isFunctionScope(node)) node._parentFunc = scopes[scopes.lastFuncs.at(-1)];
+
     scopes.push(node);
     openedScope = true;
     if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
@@ -666,6 +670,25 @@ const annotate = (node, parent = null, key = null) => {
     case 'PropertyDefinition':
     case 'Property':
       if (node.computed) annotate(node.key, node, 'key');
+
+      // an instance field initialiser is an implicit method run on the instance, not code in
+      // the enclosing function: give it its own function scope so free variables it reads are
+      // captured, since codegen emits it inside the constructor
+      if (node.type === 'PropertyDefinition' && !node.static && node.value) {
+        const fieldFunc = node._fieldFunc = {
+          type: 'FunctionExpression',
+          _parentFunc: scopes[scopes.lastFuncs.at(-1)],
+          _fieldInit: true
+        };
+
+        scopes.lastFuncs.push(scopes.length);
+        scopes.push(fieldFunc);
+        annotate(node.value, node, 'value');
+        scopes.pop();
+        scopes.lastFuncs.pop();
+        return;
+      }
+
       annotate(node.value, node, 'value');
       return;
 
