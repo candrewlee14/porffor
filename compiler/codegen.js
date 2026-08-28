@@ -236,13 +236,13 @@ const closureAwareFunc = func =>
   !func.internal &&
   !func.noClosureEnv &&
   !func.topLevel &&
-  !!(func.closureCaptures || func.closureCapturesThis || func.closurePassThrough);
+  !!(func.closureCaptures || func.closureCapturesThis || func.closureCapturesArguments || func.closurePassThrough);
 
 const hasClosureOwnEnv = scope =>
-  !!(scope.closureOwnThis || closureOwnSlotNames(scope).length > 0);
+  !!(scope.closureOwnThis || scope.closureOwnArgs || closureOwnSlotNames(scope).length > 0);
 
 const hasClosureCaptures = func =>
-  !!(func.closureCaptures || func.closureCapturesThis || func.closurePassThrough);
+  !!(func.closureCaptures || func.closureCapturesThis || func.closureCapturesArguments || func.closurePassThrough);
 
 const directCallOnlyFunctionBinding = (scope, kind, name, node, func) =>
   (kind === 'const' || (kind === 'var' && (node._directCallMinStart ?? -1) > (node._declarator?.end ?? node.end ?? node.start ?? 0))) &&
@@ -834,6 +834,9 @@ const generateIdent = (scope, decl) => {
     if (!scope.closureAware) throw new Error(`missing closure env in ${scope.name}`);
     return currentClosureEnv(scope);
   }
+
+  // `arguments` read from a nested arrow: inherited from the owning function's env
+  if (decl._closureArgumentsFunc) return generate(scope, closureMemberNode(scope, '#allargs', decl._closureArgumentsFunc));
 
   let closureOwner = null;
   if (decl._closureFunc && !(decl.name in scope.locals)) closureOwner = decl._closureFunc;
@@ -1443,6 +1446,7 @@ const getNodeType = (scope, node) => {
   }
   else if (isFuncType(node.type)) ret = node.type.endsWith('Declaration') ? TYPES.undefined : TYPES.function;
   else if (node.type === 'Identifier') {
+    if (node._closureArgumentsFunc) return getNodeType(scope, closureMemberNode(scope, '#allargs', node._closureArgumentsFunc));
     if (node._closureFunc && !(node.name in scope.locals))
       return getNodeType(scope, closureMemberNode(scope, node.name, node._closureFunc));
     if (!node._skipClosureOwnLocals && scope.closureOwnLocals?.[node.name] && !closureOwnLocalReadIsLocal(scope, node.name))
@@ -4615,6 +4619,7 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
     closureCaptures: decl._captures && Object.keys(decl._captures).length > 0 ? decl._captures : null,
     closureOwnLocals: decl._capturedVars && Object.keys(decl._capturedVars).length > 0 ? decl._capturedVars : null,
     closureCapturesThis: decl._capturesThis ?? null,
+    closureCapturesArguments: decl._capturesArguments ?? null,
     closurePassThrough: !!decl._closurePassThrough,
     closureAware: decl.type !== 'Program' && closureAwareFunc({
       internal: false,
@@ -4623,9 +4628,11 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
       noClosureEnv: decl._noClosureEnv,
       closureCaptures: decl._captures && Object.keys(decl._captures).length > 0 ? decl._captures : null,
       closureCapturesThis: decl._capturesThis ?? null,
+      closureCapturesArguments: decl._capturesArguments ?? null,
       closurePassThrough: !!decl._closurePassThrough
     }),
     closureOwnThis: !!decl._capturedThis,
+    closureOwnArgs: !!decl._capturedArguments,
     knownThisSlots: !arrow && !decl.generator && !decl.async && !decl._method ? getKnownThisSlots(decl) : null,
 
     // render's C signature return type (IR T.*), porffor TYPES inference type rides in
@@ -4685,6 +4692,7 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
       if (hasClosureOwnEnv(func)) {
         const closureEnvNames = closureOwnSlotNames(func);
         if (func.closureOwnThis) closureEnvNames.push('#this');
+        if (func.closureOwnArgs) closureEnvNames.push('#allargs');
         func.closureEnvSlots = Object.create(null);
         for (let i = 0; i < closureEnvNames.length; i++) func.closureEnvSlots[closureEnvNames[i]] = i;
 
@@ -4774,6 +4782,7 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
 
         if (func.closureOwnLocals?.[func.name]) mirrorToClosureEnv(func, func.name);
         if (func.closureOwnThis) mirrorToClosureEnv(func, '#this', { type: 'ThisExpression' });
+        if (func.closureOwnArgs) mirrorToClosureEnv(func, '#allargs', { type: 'Identifier', name: 'arguments' });
       }
 
       func.identFailEarly = false;

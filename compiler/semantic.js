@@ -627,10 +627,19 @@ const annotate = (node, parent = null, key = null) => {
       }
 
       if (!variable && name === 'arguments') {
+        const currentFunc = scopes[scopes.lastFuncs.at(-1)];
         for (let i = scopes.length - 1; i >= 0; i--) {
           const scope = scopes[i];
           if (scope.type === 'FunctionDeclaration' || scope.type === 'FunctionExpression') {
             scope._usesArguments = true;
+
+            // arrows inherit `arguments` lexically: capture it through the closure env like `this`
+            if (scope !== currentFunc) {
+              node._closureArgumentsFunc = scope;
+              currentFunc._capturesArguments = scope;
+              scope._capturedArguments = true;
+              markClosurePassThrough(currentFunc, scope);
+            }
             return;
           }
         }
