@@ -2018,6 +2018,12 @@ const generateCall = (scope, decl) => {
     const argVals = hasSpread ? [] : userArgs.map(a => reuse(scope, generate(scope, a)));
     const res = reuse(scope, CallDynamic(superCtor, generate(scope, { type: 'ThisExpression', _noGlobalThis: true }),
       argVals, Local('#newtarget', T.jsval), spreadArr));
+
+    if (ERROR_CONSTRUCTORS.has(scope.ast?._superClassName)) {
+      exprStmt(scope, builtinCall(scope, '__Porffor_error_adopt', [
+        generate(scope, { type: 'ThisExpression', _noGlobalThis: true }), res ]));
+    }
+
     stmt(scope, CLASS_FIELD_INIT_MARKER);
     return res;
   }
@@ -4357,6 +4363,18 @@ const classSuperExpr = () => ({
   ]
 });
 
+const ERROR_CONSTRUCTORS = new Set([ 'Error', 'AggregateError', 'TypeError', 'ReferenceError',
+  'SyntaxError', 'RangeError', 'EvalError', 'URIError' ]);
+
+// `X` or `globalThis.X`: a superclass expression whose .prototype can be read statically
+const staticCtorName = node => {
+  if (node?.type === 'Identifier') return node.name;
+  if (node?.type === 'MemberExpression' && !node.computed &&
+      node.object?.type === 'Identifier' && node.object.name === 'globalThis' &&
+      node.property?.type === 'Identifier' && node.property.name in builtinFuncs) return node.property.name;
+  return null;
+};
+
 const generateClass = (scope, decl) => {
   const expr = decl.type === 'ClassExpression';
   if (!expr && !classHasDefinitionSideEffects(decl) && (decl._refs ?? 0) === 0) {
@@ -4394,6 +4412,7 @@ const generateClass = (scope, decl) => {
     _onlyConstr: true,
     _subclass: !!decl.superClass,
     _superClassExpr: decl.superClass ? classSuperExpr() : null,
+    _superClassName: staticCtorName(decl.superClass),
     _baseClassFieldInit: !decl.superClass && body.some(x => x.type === 'PropertyDefinition' && !x.static),
     ...(constructor ? { _closureSource: constructor } : {})
   };
@@ -4433,7 +4452,12 @@ const generateClass = (scope, decl) => {
       () => exprStmt(scope, builtinCall(scope, '__Porffor_object_setPrototype', [ classProto, valNull() ])),
       () => {
         exprStmt(scope, builtinCall(scope, '__Porffor_object_setPrototype', [ classRoot, sup ]));
-        exprStmt(scope, builtinCall(scope, '__Porffor_object_setPrototype', [ classProto, generate(scope, getObjProp(supIdent, 'prototype')) ]));
+        // read .prototype off the original expression when it is a plain binding: a builtin
+        // constructor's real prototype is only reachable statically, the dynamic path
+        // materializes a fresh one (see __Porffor_object_underlying)
+        const supName = staticCtorName(decl.superClass);
+        const protoSource = supName ? identNode(supName) : supIdent;
+        exprStmt(scope, builtinCall(scope, '__Porffor_object_setPrototype', [ classProto, generate(scope, getObjProp(protoSource, 'prototype')) ]));
       });
   }
 

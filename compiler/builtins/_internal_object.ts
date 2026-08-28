@@ -1471,3 +1471,15 @@ export const __Porffor_object_class_set = (obj: any, key: any, set: any): void =
   Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, get);
   Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, set);
 };
+
+// `class E extends Error` builds an ordinary object, so the message the base constructor
+// allocated has to be carried over as an own property (it shadows the prototype getter,
+// which reads the error allocation this object is not)
+export const __Porffor_error_adopt = (target: any, produced: any): void => {
+  if (Porffor.fastAnd(
+    Porffor.type(produced) >= Porffor.TYPES.error,
+    Porffor.type(produced) <= Porffor.TYPES.urierror
+  )) {
+    target.message = produced.message;
+  }
+};

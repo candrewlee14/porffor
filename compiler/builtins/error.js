@@ -36,9 +36,14 @@ export const __${name}_prototype_message$get = function (this: ${name}) {
   return Porffor.IR.loadJv(this, 0);
 };
 
-export const __${name}_prototype_toString = function (this: ${name}) {
-  const name: any = this.name;
+export const __${name}_prototype_toString = function (this: any) {
+  // this may be a plain object: subclass instances are ordinary objects carrying own
+  // name/message props rather than error allocations
+  let name: any = this.name;
+  if (name === undefined) name = '${name}';
+
   const message: any = this.message;
+  if (message === undefined) return name;
   if (message.length == 0) {
     return name;
   }
