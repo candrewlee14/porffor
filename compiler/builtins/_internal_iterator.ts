@@ -1,0 +1,54 @@
+import type {} from './porffor.d.ts';
+
+// 7.4.2 GetIterator (obj, hint)
+// https://tc39.es/ecma262/#sec-getiterator
+// the builtin iterable types are handled inline by codegen, this is the generic fallback
+export const __Porffor_iterator_get = (obj: any): any => {
+  if (obj == null) throw new TypeError('Tried for..of on non-iterable type');
+
+  // a generator is its own iterator and steps through the coroutine protocol, not a
+  // readable next property
+  if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+    if (Porffor.type(obj) == Porffor.TYPES.__porffor_generator) return obj;
+  }
+
+  const method: any = obj[Symbol.iterator];
+  if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Tried for..of on non-iterable type');
+
+  const iterator: any = method.call(obj);
+  if (!__Porffor_object_isObject(iterator)) throw new TypeError('Iterator is not an object');
+
+  return iterator;
+};
+
+// 7.4.4 IteratorNext (iteratorRecord [, value])
+// https://tc39.es/ecma262/#sec-iteratornext
+export const __Porffor_iterator_next = (iterator: any): any => {
+  if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+    if (Porffor.type(iterator) == Porffor.TYPES.__porffor_generator) return __Porffor_Generator_step(iterator, undefined, 0);
+  }
+
+  // read then .call: a bare iterator.next() resolves to the builtin prototype dispatch
+  const next: any = iterator.next;
+  if (Porffor.type(next) != Porffor.TYPES.function) throw new TypeError('Iterator has no next method');
+
+  const result: any = next.call(iterator);
+  if (!__Porffor_object_isObject(result)) throw new TypeError('Iterator result is not an object');
+
+  return result;
+};
+
+// IteratorNext with a value, for `yield*` delegation
+export const __Porffor_iterator_nextValue = (iterator: any, value: any): any => {
+  if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+    if (Porffor.type(iterator) == Porffor.TYPES.__porffor_generator) return __Porffor_Generator_step(iterator, value, 0);
+  }
+
+  const next: any = iterator.next;
+  if (Porffor.type(next) != Porffor.TYPES.function) throw new TypeError('Iterator has no next method');
+
+  const result: any = next.call(iterator, value);
+  if (!__Porffor_object_isObject(result)) throw new TypeError('Iterator result is not an object');
+
+  return result;
+};

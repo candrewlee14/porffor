@@ -882,6 +882,8 @@ const generateYield = (scope, decl) => {
     }
 
     const valueName = '#yieldstar' + uniqId();
+    const sent = tmp(scope, T.jsval, valUndefined());
+    const result = tmp(scope, T.jsval, valUndefined());
     generateForOf(scope, {
       type: 'ForOfStatement',
       left: {
@@ -897,13 +899,23 @@ const generateYield = (scope, decl) => {
       body: {
         type: 'ExpressionStatement',
         expression: {
-          type: 'YieldExpression',
-          argument: { type: 'Identifier', name: valueName },
-          delegate: false
+          type: 'AssignmentExpression',
+          operator: '=',
+          left: { type: 'Identifier', name: sent[N_A] },
+          right: {
+            type: 'YieldExpression',
+            argument: { type: 'Identifier', name: valueName },
+            delegate: false
+          }
         }
-      }
+      },
+      _delegateSent: sent[N_A],
+      _delegateResult: result[N_A],
+      // an async generator's `yield*` takes GetIterator with hint async (@@asyncIterator),
+      // which is not implemented: keep the previous inline-only behaviour there
+      _noGenericIterable: !!scope.async
     });
-    return valUndefined();
+    return result;
   }
 
   return Yield(generate(scope, arg));
@@ -1655,6 +1667,12 @@ const typeIsIterable = t => Bin('|', T.i32,
     Bin('>=', T.i32, t, Const(T.i32, TYPES.uint8clampedarray)),
     Bin('<=', T.i32, t, Const(T.i32, TYPES.float64array))));
 const typeIsAsyncIterable = t => Bin('==', T.i32, t, Const(T.i32, TYPES.__porffor_asyncgenerator));
+
+// types codegen iterates inline; anything else goes through the @@iterator protocol
+const isBuiltinIterableType = t =>
+  [ TYPES.array, TYPES.set, TYPES.map, TYPES.string, TYPES.bytestring,
+    TYPES.__porffor_generator, TYPES.__porffor_asyncgenerator ].includes(t) ||
+  (t >= TYPES.uint8clampedarray && t <= TYPES.float64array);
 
 const getKnownThisSlots = node => {
   const slots = new Set();
@@ -3450,19 +3468,43 @@ const generateForOf = (scope, decl) => {
   const rootTy = reuse(scope, JvType(root));
   const isAwait = decl.await === true;
 
-  emitIf(scope, Un('!', T.i32, isAwait ? Bin('|', T.i32, typeIsIterable(rootTy), typeIsAsyncIterable(rootTy)) : typeIsIterable(rootTy)),
-    () => internalThrow(scope, 'TypeError', isAwait ? 'Tried for await..of on non-iterable type' : 'Tried for..of on non-iterable type'));
+  // anything codegen does not iterate inline falls back to the @@iterator protocol, which
+  // throws for a genuinely non-iterable value. builtins keep the inline-only paths: their
+  // for..of subjects are runtime type checks codegen cannot narrow, and pulling the protocol
+  // into every program that includes Array.from costs ~7KB for nothing
+  const genericIterable = !decl._noGenericIterable && !globalThis.precompile &&
+    (rootKnown == null || !isBuiltinIterableType(rootKnown));
+  const iterName = genericIterable ? tmp(scope, T.jsval)[N_A] : null;
 
   if (decl.left.type === 'Identifier' && !isIdentAssignable(scope, decl.left.name))
     return internalThrow(scope, 'ReferenceError', `${decl.left.name} is not defined`);
+
+  const openIterator = () => setLocalWithType(scope, iterName, false,
+    builtinCall(scope, '__Porffor_iterator_get', [ root ]));
+
+  const notIterable = () => Un('!', T.i32, isAwait
+    ? Bin('|', T.i32, typeIsIterable(rootTy), typeIsAsyncIterable(rootTy))
+    : typeIsIterable(rootTy));
+
+  if (genericIterable) {
+    // opened before any inline pointer read, so a non-iterable throws rather than reading it
+    if (rootKnown == null) emitIf(scope, notIterable(), openIterator);
+      else openIterator();
+  } else if (rootKnown == null || !isBuiltinIterableType(rootKnown)) {
+    // no generic path here: reject anything the inline branches cannot handle, as before
+    emitIf(scope, notIterable(), () => internalThrow(scope, 'TypeError',
+      isAwait ? 'Tried for await..of on non-iterable type' : 'Tried for..of on non-iterable type'));
+  }
 
   const counter = tmp(scope, T.i32);
   const pointer = tmp(scope, T.u32);
   const length = tmp(scope, T.i32);
   assign(scope, counter, Const(T.i32, 0));
 
-  assign(scope, pointer, JvPtr(root));
-  assign(scope, length, LenGet(pointer));
+  if (rootKnown == null || !genericIterable) {
+    assign(scope, pointer, JvPtr(root));
+    assign(scope, length, LenGet(pointer));
+  }
 
   const L = fresh(scope);
   const d = { type: 'forof', brk: L, cont: L, contViaBreak: false };
@@ -3558,8 +3600,23 @@ const generateForOf = (scope, decl) => {
         return generate(scope, { type: 'ArrayExpression', elements: [ { type: 'Identifier', name: kName }, { type: 'Identifier', name: vName } ] });
       } ],
 
-      // should be unreachable (the iterable check passed)
-      [ 'default', () => { stmt(scope, Unreachable()); return valUndefined(); } ]
+      [ 'default', () => {
+        if (!genericIterable) { stmt(scope, Unreachable()); return valUndefined(); }
+
+        const resName = tmp(scope, T.jsval)[N_A];
+        setLocalWithType(scope, resName, false, decl._delegateSent
+          ? builtinCall(scope, '__Porffor_iterator_nextValue', [ Local(iterName, T.jsval), Local(decl._delegateSent, T.jsval) ])
+          : builtinCall(scope, '__Porffor_iterator_next', [ Local(iterName, T.jsval) ]));
+
+        const doneNode = getObjProp(resName, 'done');
+        emitIf(scope, truthy(scope, generate(scope, doneNode), getNodeType(scope, doneNode)), () => {
+          // `yield*` evaluates to the value the iterator returned with
+          if (decl._delegateResult) setLocalWithType(scope, decl._delegateResult, false, getObjProp(resName, 'value'));
+          stmt(scope, Break(L));
+        });
+
+        return generate(scope, getObjProp(resName, 'value'));
+      } ]
     ]);
 
     setLocalWithType(scope, valName, false, isAwait ? awaitValue(scope, nextVal) : nextVal);
