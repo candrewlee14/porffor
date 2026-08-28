@@ -908,6 +908,10 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
     const params = f.params.map(p => CT[p.type]).join(', ');
     head.push(`${CT[f.retType]} ${fnSym(f)}(${params || 'void'});\n`);
   }
+  if (!prefs.nativeFetch && (funcByName.has('setTimeout') || funcByName.has('setInterval'))) {
+    head.push('u32 porf_timer_set(jsval callback, jsval args, jsval delay_value, i32 repeat);\n');
+    head.push('void porf_timer_clear(jsval timer_value);\n');
+  }
   head.push(`${st}jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
   head.push(`${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr);\n`);
   if (usesSyncAsync) {
@@ -1568,8 +1572,130 @@ int porf_native_fetch_read_value(jsval value, const char** out_buf, size_t* out_
 `);
   }
 
+  const usesTimers = !prefs.nativeFetch && (funcByName.has('setTimeout') || funcByName.has('setInterval'));
+  if (usesTimers) {
+    const runJobs = funcByName.get('__Porffor_promise_runJobs');
+    const drainJobs = runJobs ? `(void)${fnSym(runJobs)}(${runJobs.params.length === 0 ? '' : 'JV_UNDEFINED, JV_UNDEFINED'});` : '(void)0;';
+
+    emit(`
+typedef struct {
+  u32 id;
+  jsval callback;
+  jsval args;
+  i32 callback_root;
+  i32 args_root;
+  f64 deadline;
+  f64 interval;
+  i32 repeat;
+  i32 active;
+} porf_timer_record;
+
+static porf_timer_record* porf_timers = NULL;
+static u32 porf_timers_len = 0;
+static u32 porf_timers_cap = 0;
+static u32 porf_timers_active = 0;
+static u32 porf_next_timer_id = 1;
+
+static void porf_timer_release(porf_timer_record* timer) {
+  if (!timer || !timer->active) return;
+  timer->active = 0;
+  porf_timers_active--;
+  if (timer->callback_root >= 0) porf_gc_native_root_remove(timer->callback_root);
+  if (timer->args_root >= 0) porf_gc_native_root_remove(timer->args_root);
+  timer->callback_root = -1;
+  timer->args_root = -1;
+  timer->callback = JV_UNDEFINED;
+  timer->args = JV_UNDEFINED;
+}
+
+u32 porf_timer_set(jsval callback, jsval args, jsval delay_value, i32 repeat) {
+  if (callback.type != ${TYPES.function}) porf_throw_new(${TYPES.typeerror}, 0);
+
+  f64 delay_ms = delay_value.type == ${TYPES.number} ? delay_value.val : 0;
+  // clamp like node/browsers, which also makes equal delays fire in insertion order
+  if (delay_ms != delay_ms || delay_ms < 1) delay_ms = 1;
+  if (delay_ms > 2147483647.0) delay_ms = 2147483647.0;
+
+  if (porf_timers_len == porf_timers_cap) {
+    const u32 new_cap = porf_timers_cap == 0 ? 8u : porf_timers_cap * 2u;
+    porf_timer_record* grown = realloc(porf_timers, (size_t)new_cap * sizeof(*grown));
+    if (!grown) abort();
+    memset(grown + porf_timers_cap, 0, (size_t)(new_cap - porf_timers_cap) * sizeof(*grown));
+    for (u32 i = porf_timers_cap; i < new_cap; i++) {
+      grown[i].callback = JV_UNDEFINED;
+      grown[i].args = JV_UNDEFINED;
+      grown[i].callback_root = -1;
+      grown[i].args_root = -1;
+    }
+    porf_timers = grown;
+    porf_timers_cap = new_cap;
+  }
+
+  porf_timer_record* timer = NULL;
+  for (u32 i = 0; i < porf_timers_len; i++) {
+    if (!porf_timers[i].active) { timer = porf_timers + i; break; }
+  }
+  if (!timer) timer = porf_timers + porf_timers_len++;
+
+  u32 id = porf_next_timer_id++;
+  if (id == 0) id = porf_next_timer_id++;
+  timer->id = id;
+  timer->callback = callback;
+  timer->args = args;
+  timer->callback_root = porf_gc_native_root_add(callback.val, callback.type);
+  timer->args_root = porf_gc_native_root_add(args.val, args.type);
+  timer->interval = delay_ms;
+  timer->deadline = porf_performance_now() + delay_ms;
+  timer->repeat = repeat != 0;
+  timer->active = 1;
+  porf_timers_active++;
+  return id;
+}
+
+void porf_timer_clear(jsval timer_value) {
+  if (timer_value.type != ${TYPES.number}) return;
+  const u32 id = (u32)timer_value.val;
+  for (u32 i = 0; i < porf_timers_len; i++) {
+    if (porf_timers[i].active && porf_timers[i].id == id) { porf_timer_release(porf_timers + i); return; }
+  }
+}
+
+// fire timers in deadline order until none are left, sleeping in between. callbacks may add
+// or clear timers, so the earliest is re-picked every round
+static void porf_timers_run(void) {
+  while (porf_timers_active > 0) {
+    porf_timer_record* next = NULL;
+    for (u32 i = 0; i < porf_timers_len; i++) {
+      porf_timer_record* t = porf_timers + i;
+      if (!t->active) continue;
+      if (!next || t->deadline < next->deadline) next = t;
+    }
+    if (!next) return;
+
+    const f64 wait = next->deadline - porf_performance_now();
+    if (wait > 0) {
+      struct timespec ts;
+      ts.tv_sec = (time_t)(wait / 1000.0);
+      ts.tv_nsec = (long)((wait - (f64)ts.tv_sec * 1000.0) * 1.0e6);
+      if (ts.tv_nsec < 0) ts.tv_nsec = 0;
+      if (ts.tv_nsec > 999999999l) ts.tv_nsec = 999999999l;
+      nanosleep(&ts, NULL);
+    }
+
+    const jsval callback = next->callback;
+    const jsval args = next->args;
+    if (next->repeat) next->deadline = porf_performance_now() + next->interval;
+      else porf_timer_release(next);
+
+    (void)porf_call_dynamic_arr(callback, JV_UNDEFINED, JV_UNDEFINED, args);
+    ${drainJobs}
+  }
+}
+`);
+  }
+
   if (entry && !prefs.nativeFetch) {
-    emit(`int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  porf_data_init();\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}${fnSym(funcByName.get(entry))}();\n  ${usesThreads ? 'porf_threads_drain();\n  ' : ''}return 0;\n}\n`);
+    emit(`int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  porf_data_init();\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}${fnSym(funcByName.get(entry))}();\n  ${usesTimers ? 'porf_timers_run();\n  ' : ''}${usesThreads ? 'porf_threads_drain();\n  ' : ''}return 0;\n}\n`);
   }
 
   if (usesMath) head.splice(1, 0, '#include <math.h>\n');
