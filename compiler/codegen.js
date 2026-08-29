@@ -1557,7 +1557,8 @@ const getNodeType = (scope, node) => {
       const objType = getNodeType(scope, node.object);
       if (objType != null) {
         if (name === 'length' && (objType & TYPE_FLAGS.length) !== 0) ret = TYPES.number;
-        else if (node.computed) {
+        // a symbol key is a real property lookup (@@iterator), not a character index
+        else if (node.computed && getNodeType(scope, node.property) !== TYPES.symbol) {
           if (objType === TYPES.string) ret = TYPES.string;
           else if (objType === TYPES.bytestring) ret = TYPES.bytestring;
         }
@@ -4122,6 +4123,9 @@ const demandMemberRead = decl => {
   if (propName && propName !== '__proto__') memberDemands.add(propName);
 };
 
+// __Porffor_Generator's type name keeps the `__` that the builtin naming convention strips
+const protoTypeOf = tn => TYPES[tn.toLowerCase()] ?? TYPES['__' + tn.toLowerCase()];
+
 const primObjAlias = {
   [TYPES.boolean]: TYPES.booleanobject,
   [TYPES.number]: TYPES.numberobject,
@@ -4129,14 +4133,17 @@ const primObjAlias = {
   [TYPES.bytestring]: TYPES.stringobject
 };
 
+const extraProtoTypes = { String: [ TYPES.bytestring, TYPES.stringobject ] };
+
 const resolveMemberDemands = scope => {
   // a computed read can carry a symbol key, which no static demand can predict. the builtin
   // prototype objects have to exist before __Porffor_object_getHiddenPrototype's comptime flags
   // resolve - they are one-shot - so force their getters in here, the first finalizer to run
   if (memberDemandDynamic) {
     for (const [ tn, getter ] of builtinPrototypeObjectGetters) {
-      const t = TYPES[tn.toLowerCase()];
-      if (t == null || !usesAnyType([ t, primObjAlias[t] ])) continue;
+      const t = protoTypeOf(tn);
+      // a string literal is a bytestring, so String's prototype has to answer for both
+      if (t == null || !usesAnyType([ t, primObjAlias[t], ...(extraProtoTypes[tn] ?? []) ])) continue;
       includeBuiltin(scope, getter);
     }
   }
@@ -4151,7 +4158,7 @@ const resolveMemberDemands = scope => {
         tn = x.slice(2, x.indexOf('_prototype_'));
       }
 
-      const t = TYPES[tn.toLowerCase()];
+      const t = protoTypeOf(tn);
       if (t == null || !usesAnyType([ t, primObjAlias[t] ])) continue;
       includeBuiltin(scope, x);
       if (!getterOnly) {

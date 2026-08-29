@@ -337,6 +337,14 @@ export const BuiltinVars = ({ builtinFuncs }) => {
       props['@@iterator'] = symbolMethod('__Array_prototype_values');
     }
 
+    if (x === '__String_prototype') props['@@iterator'] = symbolMethod('__Porffor_iterator_stringValues');
+    if (x === '__Set_prototype') props['@@iterator'] = symbolMethod('__Porffor_iterator_setValues');
+    if (x === '__Map_prototype') props['@@iterator'] = symbolMethod('__Porffor_iterator_mapEntries');
+
+    // an iterator is its own iterable
+    if (x === '__Porffor_Generator_prototype') props['@@iterator'] = symbolMethod('__Porffor_iterator_self');
+    if (x === '__Porffor_AsyncGenerator_prototype') props['@@asyncIterator'] = symbolMethod('__Porffor_iterator_self');
+
 
     // add constructor for constructors
     const name = x.slice(2, x.indexOf('_', 2));

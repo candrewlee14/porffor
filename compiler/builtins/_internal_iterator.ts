@@ -62,7 +62,7 @@ export const __Porffor_iterator_nextValue = (iterator: any, value: any): any => 
 // iterable types. porffor iterates those inline by type, so this exists for user code that
 // reaches for the protocol itself
 export const __Porffor_iterator_arrayNext = function (this: any): object {
-  const target: any[] = this.__porf_target;
+  const target: any = this.__porf_target;   // any, not any[]: also serves string receivers
   const index: i32 = this.__porf_index;
 
   const result: object = {};
@@ -78,3 +78,26 @@ export const __Porffor_iterator_arrayNext = function (this: any): object {
   return result;
 };
 
+
+// wrappers so the builtin iterable types can expose a real @@iterator. Set/Map's values and
+// entries return arrays and six internal callers index those directly, so wrap rather than change
+export const __Porffor_iterator_fromIndexable = (target: any): object => {
+  const iterator: object = {};
+  iterator.__porf_target = target;
+  iterator.__porf_index = 0;
+  iterator.next = __Porffor_iterator_arrayNext;
+  iterator[Symbol.iterator] = __Porffor_iterator_self;
+  return iterator;
+};
+
+export const __Porffor_iterator_stringValues = function (this: any): object {
+  return __Porffor_iterator_fromIndexable(this);
+};
+
+export const __Porffor_iterator_setValues = function (this: any): object {
+  return __Porffor_iterator_fromIndexable(Porffor.callThis(__Set_prototype_values, this));
+};
+
+export const __Porffor_iterator_mapEntries = function (this: any): object {
+  return __Porffor_iterator_fromIndexable(Porffor.callThis(__Map_prototype_entries, this));
+};

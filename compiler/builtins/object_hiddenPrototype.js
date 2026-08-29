@@ -25,9 +25,12 @@ export default ({ TYPES, TYPE_NAMES }) => {
     if (['object', 'undefined', 'string', 'bytestring', 'stringobject', 'number', 'numberobject', 'boolean', 'booleanobject'].includes(x)) continue;
 
     const name = TYPE_NAMES[TYPES[x]];
+    // __Porffor_Generator already carries the `__` the builtin naming convention prepends;
+    // without this its branch names ____Porffor_Generator_prototype and is permanently dead
+    const proto = (name.startsWith('__') ? '' : '__') + name + '_prototype';
     out += `
-  if (Porffor.comptime.flag\`hasFunc.#get___${name}_prototype\`) {
-    if (trueType == Porffor.TYPES.${x}) return __${name}_prototype;
+  if (Porffor.comptime.flag\`hasFunc.#get_${proto}\`) {
+    if (trueType == Porffor.TYPES.${x}) return ${proto};
   }`;
   }
 
