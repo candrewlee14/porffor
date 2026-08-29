@@ -364,7 +364,10 @@ const T_u32 = ${T.u32};
 // rare collision (e.g. a 6-long type-id list whose [0] equals a kind number).
 const isNode = v => Array.isArray(v) && v.length === 6 && typeof v[0] === 'number' && typeof v[1] === 'number' && typeof v[2] === 'number';
 const isComptimeFlag = v => v && typeof v === 'object' && !Array.isArray(v) && v.__porfComptimeFlag;
-const resolveComptimeFlag = (h, kind, value) => kind === 'hasFunc' ? h.hasFunc(value) : h.usesAnyType([ value ]);
+const resolveComptimeFlag = (h, kind, value) =>
+  kind === 'hasFunc' ? h.hasFunc(value) :
+  kind === 'hasFuncValue' ? h.funcIsIndirect(value) :
+  h.usesAnyType([ value ]);
 
 // the dynamic resolution pass walks the reconstructed IR tree, threading the codegen helpers \`h\`:
 //   - live Call to a builtin       -> h.includeBuiltin(name)   (so it gets compiled + emitted)

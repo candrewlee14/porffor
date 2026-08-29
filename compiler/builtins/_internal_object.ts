@@ -296,6 +296,9 @@ export const __Porffor_object_underlying = (_obj: any): any => {
       __Porffor_object_fastAdd(underlying, 'length', __Porffor_funcLut_length(obj), 0b0010);
       __Porffor_object_fastAdd(underlying, 'name', __Porffor_funcLut_name(obj), 0b0010);
 
+      // builtin constructors carry their statics as compile-time names only, attach them here
+      __Porffor_object_addStatics(_obj, underlying);
+
       if (ecma262.IsConstructor(_obj)) { // constructor
         // set prototype and prototype.constructor if function and constructor
         const proto: object = __Porffor_object_new(1);

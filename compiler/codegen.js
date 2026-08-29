@@ -1212,6 +1212,8 @@ const irBuiltinHelpers = (scope, name, def) => ({
   usesAnyType,
   hasFunc: name => funcIndex[name] != null,
   hasGlobal: name => name in globals,
+  // the func was materialized as a value somewhere, not only called by name
+  funcIsIndirect: name => funcIndex[name] != null && !!funcByName(name)?.indirect,
   onFinalize,
   remapData: id => {
     if (def.funcData && Object.hasOwn(def.funcData, id)) {
