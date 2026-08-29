@@ -177,7 +177,8 @@ export const __Porffor_hashtableTombstone = (container: any, key: any, index: an
   const tombstones: i32 = Porffor.IR.loadI32(container, 16) + 1;
   Porffor.IR.storeI32(container, 16, tombstones);
 
-  if (tombstones * 2 > keys.length) __Porffor_hashtableCompact(container);
+  // no compaction here: it renumbers the dense entries, and a live for..of walks them by index.
+  // reclamation still happens on the append side, which now crosses its threshold slightly earlier
 };
 
 export const __Porffor_hashtableNew = (withVals: boolean): any => {

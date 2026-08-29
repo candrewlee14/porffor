@@ -3602,7 +3602,8 @@ const generateForOf = (scope, decl) => {
         const count = reuse(scope, Load('u32', length, 0));
         const entries = reuse(scope, Load('u32', length, 4));
         skipTombstones(count, entries);
-        emitIf(scope, Bin('==', T.i32, counter, count), () => stmt(scope, Break(L)));
+        // >= not ==: a delete can shrink the live count below the cursor mid-walk
+        emitIf(scope, Bin('>=', T.i32, counter, count), () => stmt(scope, Break(L)));
         const v = reuse(scope, Load('jsval', Bin('+', T.u32, entries, Bin('*', T.u32, counter, Const(T.u32, 8))), 0));
         assign(scope, counter, Bin('+', T.i32, counter, Const(T.i32, 1)));
         return v;
@@ -3613,7 +3614,7 @@ const generateForOf = (scope, decl) => {
         const keysEnt = reuse(scope, Load('u32', length, 4));
         const valsEnt = reuse(scope, Load('u32', Load('u32', pointer, 4), 4));
         skipTombstones(count, keysEnt);
-        emitIf(scope, Bin('==', T.i32, counter, count), () => stmt(scope, Break(L)));
+        emitIf(scope, Bin('>=', T.i32, counter, count), () => stmt(scope, Break(L)));
         const off = Bin('*', T.u32, counter, Const(T.u32, 8));
         const kName = tmp(scope, T.jsval)[N_A], vName = tmp(scope, T.jsval)[N_A];
         setLocalWithType(scope, kName, false, Load('jsval', Bin('+', T.u32, keysEnt, off), 0));
