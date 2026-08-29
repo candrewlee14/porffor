@@ -79,6 +79,24 @@ export const __Porffor_iterator_arrayNext = function (this: any): object {
 };
 
 
+// 7.4.9 IteratorClose: abrupt completion only. an error from return() propagates, but a
+// non-callable return is a TypeError and a missing one is fine
+export const __Porffor_iterator_close = (iterator: any): void => {
+  if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+    if (Porffor.type(iterator) == Porffor.TYPES.__porffor_generator) {
+      __Porffor_Generator_step(iterator, undefined, 2);
+      return;
+    }
+  }
+
+  const ret: any = iterator.return;
+  if (ret == null) return;
+  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+
+  const result: any = ret.call(iterator);
+  if (!__Porffor_object_isObject(result)) throw new TypeError('Iterator result is not an object');
+};
+
 // wrappers so the builtin iterable types can expose a real @@iterator. Set/Map's values and
 // entries return arrays and six internal callers index those directly, so wrap rather than change
 export const __Porffor_iterator_fromIndexable = (target: any): object => {

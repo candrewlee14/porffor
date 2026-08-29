@@ -3515,8 +3515,22 @@ const generateForOf = (scope, decl) => {
   if (decl.left.type === 'Identifier' && !isIdentAssignable(scope, decl.left.name))
     return internalThrow(scope, 'ReferenceError', `${decl.left.name} is not defined`);
 
-  const openIterator = () => setLocalWithType(scope, iterName, false,
-    builtinCall(scope, '__Porffor_iterator_get', [ root ]));
+  // IteratorClose runs on an abrupt exit only, never on exhaustion. a generator is iterated
+  // inline rather than through the protocol, but is still closeable
+  const closesGenerator = !genericIterable && rootKnown === TYPES.__porffor_generator;
+  // a named local, not a pooled temp: it has to survive the whole loop body, which the pool
+  // is free to hand out inside
+  const notDone = (genericIterable || closesGenerator) ? '#forof_live' + uniqId() : null;
+  if (notDone) {
+    allocVar(scope, notDone, false, T.i32);
+    // armed only once there is something to close: the inline branches never open an iterator
+    assign(scope, Local(notDone, T.i32), Const(T.i32, closesGenerator ? 1 : 0));
+  }
+
+  const openIterator = () => {
+    setLocalWithType(scope, iterName, false, builtinCall(scope, '__Porffor_iterator_get', [ root ]));
+    if (notDone) assign(scope, Local(notDone, T.i32), Const(T.i32, 1));
+  };
 
   const notIterable = () => Un('!', T.i32, isAwait
     ? Bin('|', T.i32, typeIsIterable(rootTy), typeIsAsyncIterable(rootTy))
@@ -3542,6 +3556,8 @@ const generateForOf = (scope, decl) => {
     assign(scope, length, LenGet(pointer));
   }
 
+
+  const emitLoop = () => {
   const L = fresh(scope);
   const d = { type: 'forof', brk: L, cont: L, contViaBreak: false };
   consumePendingLabels(scope, d);
@@ -3587,7 +3603,10 @@ const generateForOf = (scope, decl) => {
 
       [ TYPES.__porffor_generator, () => {
         const done = reuse(scope, Call('__Porffor_coroutine_resume', [ root, valUndefined(), Const(T.i32, 0) ], T.i32));
-        emitIf(scope, done, () => stmt(scope, Break(L)));
+        emitIf(scope, done, () => {
+          if (notDone) assign(scope, Local(notDone, T.i32), Const(T.i32, 0));
+          stmt(scope, Break(L));
+        });
         return Call('__Porffor_coroutine_value', [ root ]);
       } ],
 
@@ -3649,6 +3668,7 @@ const generateForOf = (scope, decl) => {
         emitIf(scope, truthy(scope, generate(scope, doneNode), getNodeType(scope, doneNode)), () => {
           // `yield*` evaluates to the value the iterator returned with
           if (decl._delegateResult) setLocalWithType(scope, decl._delegateResult, false, getObjProp(resName, 'value'));
+          if (notDone) assign(scope, Local(notDone, T.i32), Const(T.i32, 0));
           stmt(scope, Break(L));
         });
 
@@ -3664,6 +3684,18 @@ const generateForOf = (scope, decl) => {
   inferLoopEnd(scope);
   depth.pop();
   stmt(scope, Loop(null, null, body, L));
+  };
+
+  emitLoop();
+
+  // a plain `break` falls out of the loop to here, so the close needs no completion frame.
+  // return/throw/labelled-jump out of the body do NOT close: that needs the loop wrapped in
+  // one, and a try frame around a for-of currently breaks unrelated code (see the coroutine
+  // try-index note above), so it is left for when that is fixed
+  if (notDone) emitIf(scope, Local(notDone, T.i32),
+    () => exprStmt(scope, builtinCall(scope, '__Porffor_iterator_close',
+      [ genericIterable ? Local(iterName, T.jsval) : root ])));
+
   return valUndefined();
 };
 
@@ -3954,6 +3986,7 @@ const generateTryFinally = (scope, decl) => {
   }
 };
 
+
 const generateTry = (scope, decl) => {
   if (!decl.finalizer) return generateTryCatch(scope, decl);
   return generateTryFinally(scope, decl);
@@ -4237,6 +4270,12 @@ const generateMember = (scope, decl, objValue = null) => {
     for (const x of cands) {
       const t = TYPES[x.split('_prototype_')[0].slice(2).toLowerCase()];
       if (t == null) continue;
+
+      // an error's own name/constructor must beat the prototype getter, and a subclass
+      // instance has no static type, so those two fall through to the generic lookup.
+      // message stays: it lives in the allocation slot, reachable only through its getter
+      if (known == null && t >= TYPES.error && t <= TYPES.urierror &&
+          (decl.property.name === 'name' || decl.property.name === 'constructor')) continue;
 
       const getter = includeBuiltin(scope, x);
       const callGetter = recv => Call(getter.index, buildDirectArgs(scope, decl, getter, [], null, recv), getter.retType ?? T.jsval);

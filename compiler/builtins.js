@@ -346,12 +346,6 @@ export const BuiltinVars = ({ builtinFuncs }) => {
     if (x === '__Porffor_AsyncGenerator_prototype') props['@@asyncIterator'] = symbolMethod('__Porffor_iterator_self');
 
 
-    // error prototypes carry `name` as a real data property so a subclass can shadow it with
-    // its own; it used to be a prototype getter, which always won
-    if (/^__(Error|AggregateError|TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError)_prototype$/.test(x)) {
-      props.name = { value: x.slice(2, -'_prototype'.length), writable: true, enumerable: false, configurable: true };
-    }
-
     // add constructor for constructors
     const name = x.slice(2, x.indexOf('_', 2));
     if (builtinFuncs[name]?.constr) {
@@ -363,8 +357,8 @@ export const BuiltinVars = ({ builtinFuncs }) => {
         writable: true,
         enumerable: false,
         configurable: true,
-        // an error instance can reach the program without the program ever naming its
-        // constructor - the runtime throws them - so this one cannot be inclusion-gated
+        // the runtime throws errors the program never constructs, so this one cannot be
+        // inclusion-gated the way other prototypes' constructors are
         alwaysEmit: /^__[A-Za-z]*Error_prototype$/.test(x)
       };
     }

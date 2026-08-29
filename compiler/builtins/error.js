@@ -38,12 +38,24 @@ export const ${name} = function (
   return obj;
 };
 
+export const __${name}_prototype_constructor$get = function (this: ${name}) {
+  return ${name};
+};
+
+export const __${name}_prototype_name$get = function (this: ${name}) {
+  return '${name}';
+};
+
 export const __${name}_prototype_message$get = function (this: ${name}) {
   return Porffor.IR.loadJv(this, 0);
 };
 
-export const __${name}_prototype_toString = function (this: ${name}) {
-  const name: any = this.name;
+export const __${name}_prototype_toString = function (this: any) {
+  // this: any, not the error type - a subclass instance's own name has to beat the prototype
+  // getter, which the runtime-type dispatch would otherwise short-circuit to
+  let name: any = this.name;
+  if (name === undefined) name = '${name}';
+
   const message: any = this.message;
   if (message.length == 0) {
     return name;
