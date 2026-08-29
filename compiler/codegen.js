@@ -1246,6 +1246,9 @@ const irBuiltinHelpers = (scope, name, def) => ({
   // #get_globalThis) with add-or-update writes reading current binding values, deferred
   // until all globals exist. rerun-safe (the finalizer fixpoint runs every finalizer each pass)
   globalThisUserSync: (objJv, sync) => {
+    // a module's top-level bindings are module-scoped, not properties of the global object
+    if (Prefs.module) return;
+
     const finalizer = () => {
       sync.length = 0;
       const seen = new Set();
