@@ -4110,7 +4110,7 @@ const generateObject = (scope, decl) => {
   return obj;
 };
 
-let memberDemands;
+let memberDemands, memberDemandDynamic;
 
 const demandMemberRead = decl => {
   const propName = decl.computed
@@ -4127,6 +4127,17 @@ const primObjAlias = {
 };
 
 const resolveMemberDemands = scope => {
+  // a computed read can carry a symbol key, which no static demand can predict. the builtin
+  // prototype objects have to exist before __Porffor_object_getHiddenPrototype's comptime flags
+  // resolve - they are one-shot - so force their getters in here, the first finalizer to run
+  if (memberDemandDynamic) {
+    for (const [ tn, getter ] of builtinPrototypeObjectGetters) {
+      const t = TYPES[tn.toLowerCase()];
+      if (t == null || !usesAnyType([ t, primObjAlias[t] ])) continue;
+      includeBuiltin(scope, getter);
+    }
+  }
+
   for (const propName of memberDemands) {
     const getterOnly = propName === 'constructor';
     for (const x of getterOnly ? builtinPrototypeObjectGetters.values() : (builtinPrototypeFuncs.get(propName) ?? [])) {
@@ -4172,6 +4183,11 @@ const generateMember = (scope, decl, objValue = null) => {
   const known = knownType(scope, type);
   const propertyType = getNodeType(scope, property);
   const propertyKnown = knownType(scope, propertyType);
+
+  // an index read stays free; anything else computed may be a symbol reaching a builtin prototype
+  if (!globalThis.precompile && decl.computed && propertyKnown !== TYPES.number &&
+      !(property.type === 'Literal' && typeof property.value === 'string')) memberDemandDynamic = true;
+
   const objectKnownValue = knownValue(scope, object);
 
   const obj = reuse(scope, objectValue);
@@ -5222,6 +5238,7 @@ export default (program, opts = {}) => {
   includedBuiltinGlobalInits = new Set();
   irFinalizers = [];
   memberDemands = new Set();
+  memberDemandDynamic = false;
   topLevelFunc = null;
   onFinalize(() => resolveMemberDemands(topLevelFunc));
   currentFuncIndex = 0;
