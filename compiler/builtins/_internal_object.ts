@@ -403,6 +403,20 @@ export const __Porffor_object_isInextensible = (obj: any): boolean => {
   return (Porffor.IR.loadU8(obj, 4) & 0b0001) != 0;
 };
 
+// codegen mangles `#x` to `__#x`: a private name is an own slot of whatever declared it and
+// is never reached through a prototype chain
+export const __Porffor_object_isPrivateKey = (key: any): boolean => {
+  if ((Porffor.type(key) | 0b10000000) != Porffor.TYPES.bytestring) return false;
+  if ((key as bytestring).length < 3) return false;
+
+  const ptr: i32 = Porffor.IR.ptr(key);
+  return Porffor.fastAnd(
+    Porffor.IR.loadU8(ptr, 4) == 95,
+    Porffor.IR.loadU8(ptr + 1, 4) == 95,
+    Porffor.IR.loadU8(ptr + 2, 4) == 35
+  );
+};
+
 export const __Porffor_object_setPrototype = (obj: any, proto: any): void => {
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     obj = __Porffor_object_underlying(obj);
@@ -575,7 +589,13 @@ export const __Porffor_object_get = (_obj: any, key: any): any => {
       obj = __Porffor_object_getPrototype(obj);
       // if undefined, prototype is object.prototype
       if (Porffor.type(obj) == Porffor.TYPES.undefined) obj = __Object_prototype;
-    } else obj = __Porffor_object_getHiddenPrototype(trueType);
+    } else {
+      // a prototype explicitly set on a non-object (Object.setPrototypeOf on a function)
+      // lives on its underlying store and takes precedence over the hidden one
+      obj = __Porffor_object_getPrototype(obj);
+      if (Porffor.type(obj) == Porffor.TYPES.undefined) obj = __Porffor_object_getHiddenPrototype(trueType);
+        else if (__Porffor_object_isPrivateKey(key)) return undefined;
+    }
 
     // todo/opt: put this behind comptime flag if only __proto__ is used
     if (hash == 212292208) if (Porffor.strcmp(key, '__proto__')) {
@@ -672,7 +692,13 @@ export const __Porffor_object_get_withHash = (_obj: any, key: any, hash: i32): a
       obj = __Porffor_object_getPrototype(obj);
       // if undefined, prototype is object.prototype
       if (Porffor.type(obj) == Porffor.TYPES.undefined) obj = __Object_prototype;
-    } else obj = __Porffor_object_getHiddenPrototype(trueType);
+    } else {
+      // a prototype explicitly set on a non-object (Object.setPrototypeOf on a function)
+      // lives on its underlying store and takes precedence over the hidden one
+      obj = __Porffor_object_getPrototype(obj);
+      if (Porffor.type(obj) == Porffor.TYPES.undefined) obj = __Porffor_object_getHiddenPrototype(trueType);
+        else if (__Porffor_object_isPrivateKey(key)) return undefined;
+    }
 
     if (Porffor.type(obj) != Porffor.TYPES.object) obj = __Porffor_object_underlying(obj);
     if (obj == null) return undefined;
