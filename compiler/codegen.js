@@ -314,6 +314,9 @@ const hasClosureSnapshotEnv = scope =>
 const closureOwnerMatches = (scope, owner) =>
   scope?.ast === owner ||
   scope?.ast?._closureSource === owner ||
+  // an instance field initialiser resolves against its own implicit scope, but the constructor
+  // is what runs it (see semantic.js PropertyDefinition)
+  scope?.ast?._fieldFuncs?.includes(owner) === true ||
   (
     owner?.type === 'Program' &&
     scope?.ast?.type === 'Program' &&
@@ -4320,50 +4323,6 @@ const generateMember = (scope, decl, objValue = null) => {
 const generateAwait = (scope, decl) =>
   awaitValue(scope, generate(scope, decl.argument));
 
-const bindClassFieldInitializerThis = (node, owner, currentArrow = null) => {
-  if (!node || typeof node !== 'object') return;
-
-  if (node.type === 'ThisExpression') {
-    if (!currentArrow) return;
-    node._closureThisFunc = owner;
-    currentArrow._capturesThis = owner;
-    owner._capturedThis = true;
-
-    let cursor = currentArrow?._parentFunc;
-    while (cursor && cursor !== owner) {
-      cursor._closurePassThrough = true;
-      cursor = cursor._parentFunc;
-    }
-    return;
-  }
-
-  if (node.type === 'ArrowFunctionExpression') {
-    currentArrow = node;
-  } else if (
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'FunctionExpression' ||
-    node.type === 'ClassDeclaration' ||
-    node.type === 'ClassExpression'
-  ) {
-    return;
-  }
-
-  for (const key in node) {
-    if (key[0] === '_') continue;
-
-    const value = node[key];
-    if (value == null || typeof value !== 'object') continue;
-
-    if (Array.isArray(value)) {
-      for (const item of value) bindClassFieldInitializerThis(item, owner, currentArrow);
-      continue;
-    }
-
-    if (value.type) {
-      bindClassFieldInitializerThis(value, owner, currentArrow);
-    }
-  }
-};
 
 const classHasDefinitionSideEffects = decl => {
   if (decl.superClass) return true;
@@ -4440,18 +4399,20 @@ const generateClass = (scope, decl) => {
   };
 
   for (const x of body) {
-    if (x.type === 'PropertyDefinition' && !x.static && x.value) {
-      bindClassFieldInitializerThis(x.value, constructorDecl);
+    if (x.type !== 'PropertyDefinition' || x.static || !x.value) continue;
 
-      // the initialiser's captures were resolved against its own implicit function scope
-      // (see semantic.js), so hand them to the constructor that actually runs it
-      const fieldFunc = x._fieldFunc;
-      if (fieldFunc?._captures) {
-        constructorDecl._captures ??= Object.create(null);
-        Object.assign(constructorDecl._captures, fieldFunc._captures);
-      }
-      if (fieldFunc?._closurePassThrough) constructorDecl._closurePassThrough = true;
+    // the initialiser's captures - `this` included - were resolved against its own implicit
+    // function scope (see semantic.js), so hand them to the constructor that actually runs it
+    const fieldFunc = x._fieldFunc;
+    if (!fieldFunc) continue;
+
+    (constructorDecl._fieldFuncs ??= []).push(fieldFunc);
+    if (fieldFunc._captures) {
+      constructorDecl._captures ??= Object.create(null);
+      Object.assign(constructorDecl._captures, fieldFunc._captures);
     }
+    if (fieldFunc._capturedThis) constructorDecl._capturedThis = true;
+    if (fieldFunc._closurePassThrough) constructorDecl._closurePassThrough = true;
   }
 
   const [ func ] = generateFunc(scope, constructorDecl);
@@ -4501,7 +4462,6 @@ const generateClass = (scope, decl) => {
     const key = getProperty(x, true);
     value ??= { type: 'Identifier', name: 'undefined' };
 
-    if (type === 'PropertyDefinition' && !_static) bindClassFieldInitializerThis(value, func.ast);
 
     if (isFuncType(value.type)) {
       const closureSource = value;
