@@ -2025,12 +2025,22 @@ const generateCall = (scope, decl) => {
       arguments: [ { type: 'Identifier', name: scope.name } ]
     }));
     const argVals = hasSpread ? [] : userArgs.map(a => reuse(scope, generate(scope, a)));
-    const res = reuse(scope, CallDynamic(superCtor, generate(scope, { type: 'ThisExpression', _noGlobalThis: true }),
+    const thisNode = () => ({ type: 'ThisExpression', _noGlobalThis: true });
+    const res = reuse(scope, CallDynamic(superCtor, generate(scope, thisNode()),
       argVals, Local('#newtarget', T.jsval), spreadArr));
 
-    if (ERROR_CONSTRUCTORS.has(scope.ast?._superClassName)) {
-      exprStmt(scope, builtinCall(scope, '__Porffor_error_adopt', [
-        generate(scope, { type: 'ThisExpression', _noGlobalThis: true }), res ]));
+    // only in the derived constructor itself: a super() reached from a nested arrow is a
+    // different scope with no #this of its own
+    if (scope.constr && scope.ast?._subclass) {
+      assign(scope, Local('#this', T.jsval), builtinCall(scope, '__Porffor_derivedThis',
+        [ res, generate(scope, thisNode()), Local('#newtarget', T.jsval) ]));
+
+      // #this went into the closure env at function entry, before this call
+      if (scope.closureOwnThis) mirrorToClosureEnv(scope, '#this', thisNode());
+
+      // after the assign, so field initialisers see the adopted `this`
+      stmt(scope, CLASS_FIELD_INIT_MARKER);
+      return Local('#this', T.jsval);
     }
 
     stmt(scope, CLASS_FIELD_INIT_MARKER);
@@ -4351,9 +4361,6 @@ const classSuperExpr = () => ({
   ]
 });
 
-const ERROR_CONSTRUCTORS = new Set([ 'Error', 'AggregateError', 'TypeError', 'ReferenceError',
-  'SyntaxError', 'RangeError', 'EvalError', 'URIError' ]);
-
 // `X` or `globalThis.X`: a superclass expression whose .prototype can be read statically
 const staticCtorName = node => {
   if (node?.type === 'Identifier') return node.name;
@@ -4400,7 +4407,6 @@ const generateClass = (scope, decl) => {
     _onlyConstr: true,
     _subclass: !!decl.superClass,
     _superClassExpr: decl.superClass ? classSuperExpr() : null,
-    _superClassName: staticCtorName(decl.superClass),
     _baseClassFieldInit: !decl.superClass && body.some(x => x.type === 'PropertyDefinition' && !x.static),
     ...(constructor ? { _closureSource: constructor } : {})
   };

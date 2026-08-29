@@ -1501,14 +1501,21 @@ export const __Porffor_object_class_set = (obj: any, key: any, set: any): void =
   Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, set);
 };
 
-// `class E extends Error` builds an ordinary object, so the message the base constructor
-// allocated has to be carried over as an own property (it shadows the prototype getter,
-// which reads the error allocation this object is not)
-export const __Porffor_error_adopt = (target: any, produced: any): void => {
+
+// A derived constructor's `this` is whatever super() produced (SuperCall). porffor pre-allocates
+// `this` and hands it to the base, but builtin bases ignore it and return their own exotic
+// allocation, so the derived site adopts that result and gives it new.target.prototype.
+export const __Porffor_derivedThis = (produced: any, fallback: any, newTarget: any): any => {
+  // the same object back: a user base class returning the `this` it was handed
   if (Porffor.fastAnd(
-    Porffor.type(produced) >= Porffor.TYPES.error,
-    Porffor.type(produced) <= Porffor.TYPES.urierror
-  )) {
-    target.message = produced.message;
-  }
+    Porffor.type(produced) == Porffor.type(fallback),
+    Porffor.IR.ptr(produced) == Porffor.IR.ptr(fallback)
+  )) return fallback;
+
+  // a primitive or undefined return keeps our allocation
+  if (!__Porffor_object_isObject(produced)) return fallback;
+
+  const proto: any = newTarget.prototype;
+  if (__Porffor_object_isObject(proto)) __Porffor_object_setPrototype(produced, proto);
+  return produced;
 };
