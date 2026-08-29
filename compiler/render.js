@@ -917,13 +917,16 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
     head.push('static void porf_data_init(void) {}\n\n');
   }
 
+  // one timer table for both targets; clearTimeout alone still needs it
+  const usesTimers = [ 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval' ].some(n => funcByName.has(n));
+
   // forward decls, tree-shaken (null) funcs get a trap wrapper instead
   for (const f of funcs) {
     if (!f) continue;
     const params = f.params.map(p => CT[p.type]).join(', ');
     head.push(`${CT[f.retType]} ${fnSym(f)}(${params || 'void'});\n`);
   }
-  if (!prefs.nativeFetch && (funcByName.has('setTimeout') || funcByName.has('setInterval'))) {
+  if (usesTimers) {
     head.push('u32 porf_timer_set(jsval callback, jsval args, jsval delay_value, i32 repeat);\n');
     head.push('void porf_timer_clear(jsval timer_value);\n');
   }
@@ -1323,103 +1326,6 @@ ${prefs.eventLoop ? `void porf_native_fetch_timer_start(u32 id, i32 delay_ms, i3
 void porf_native_fetch_timer_clear(u32 id);` : ''}
 void porf_native_fetch_response_complete(void* pending, f64 value, i32 type, i32 is_reject);
 
-typedef struct {
-  u32 id;
-  jsval callback;
-  jsval args;
-  i32 callback_root;
-  i32 args_root;
-  i32 repeat;
-  i32 active;
-} porf_native_timer_record;
-
-static porf_native_timer_record* porf_native_timers = NULL;
-static u32 porf_native_timers_len = 0;
-static u32 porf_native_timers_cap = 0;
-static u32 porf_native_next_timer_id = 1;
-
-static porf_native_timer_record* porf_native_find_timer(u32 id) {
-  for (u32 i = 0; i < porf_native_timers_len; i++) {
-    if (porf_native_timers[i].active && porf_native_timers[i].id == id) return porf_native_timers + i;
-  }
-  return NULL;
-}
-
-static void porf_native_release_timer(porf_native_timer_record* timer) {
-  if (!timer || !timer->active) return;
-  timer->active = 0;
-  if (timer->callback_root >= 0) porf_gc_native_root_remove(timer->callback_root);
-  if (timer->args_root >= 0) porf_gc_native_root_remove(timer->args_root);
-  timer->callback_root = -1;
-  timer->args_root = -1;
-  timer->callback = JV_UNDEFINED;
-  timer->args = JV_UNDEFINED;
-}
-
-static u32 porf_native_fetch_set_timer(jsval callback, jsval args, jsval delay_value, i32 repeat) {
-  if (callback.type != ${TYPES.function}) porf_throw_new(${TYPES.typeerror}, 0);
-  f64 delay_ms = delay_value.type == ${TYPES.number} ? delay_value.val : 0;
-  if (delay_ms != delay_ms || delay_ms < 0) delay_ms = 0;
-  if (delay_ms > 2147483647.0) delay_ms = 2147483647.0;
-
-  if (porf_native_timers_len == porf_native_timers_cap) {
-    const u32 new_cap = porf_native_timers_cap == 0 ? 16u : porf_native_timers_cap * 2u;
-    porf_native_timer_record* grown = realloc(porf_native_timers, (size_t)new_cap * sizeof(*grown));
-    if (!grown) abort();
-    for (u32 i = porf_native_timers_cap; i < new_cap; i++) {
-      grown[i].id = 0;
-      grown[i].callback = JV_UNDEFINED;
-      grown[i].args = JV_UNDEFINED;
-      grown[i].callback_root = -1;
-      grown[i].args_root = -1;
-      grown[i].repeat = 0;
-      grown[i].active = 0;
-    }
-    porf_native_timers = grown;
-    porf_native_timers_cap = new_cap;
-  }
-
-  porf_native_timer_record* timer = NULL;
-  for (u32 i = 0; i < porf_native_timers_len; i++) {
-    if (!porf_native_timers[i].active) {
-      timer = porf_native_timers + i;
-      break;
-    }
-  }
-  if (!timer) timer = porf_native_timers + porf_native_timers_len++;
-
-  u32 id = porf_native_next_timer_id++;
-  if (id == 0) id = porf_native_next_timer_id++;
-  timer->id = id;
-  timer->callback = callback;
-  timer->args = args;
-  timer->callback_root = porf_gc_native_root_add(callback.val, callback.type);
-  timer->args_root = porf_gc_native_root_add(args.val, args.type);
-  timer->repeat = repeat != 0;
-  timer->active = 1;
-${prefs.eventLoop ? '  porf_native_fetch_timer_start(id, (i32)delay_ms, timer->repeat ? (i32)delay_ms : 0);' : '  // event loop disabled (no --event-loop): timer never fires'}
-  return id;
-}
-
-static void porf_native_fetch_clear_timer(jsval timer_value) {
-  u32 id = timer_value.type == ${TYPES.number} ? (u32)timer_value.val : (u32)timer_value.val;
-  porf_native_timer_record* timer = porf_native_find_timer(id);
-  if (!timer) return;
-  porf_native_release_timer(timer);
-${prefs.eventLoop ? '  porf_native_fetch_timer_clear(id);' : ''}
-}
-
-void porf_native_fetch_fire_timer(u32 id) {
-  porf_native_timer_record* timer = porf_native_find_timer(id);
-  if (!timer) return;
-  const jsval callback = timer->callback;
-  const jsval args = timer->args;
-  const i32 repeat = timer->repeat;
-  if (!repeat) porf_native_release_timer(timer);
-  (void)porf_call_dynamic_arr(callback, JV_UNDEFINED, JV_UNDEFINED, args);
-  ${drainPromiseJobs}
-}
-
 static u32 porf_native_fetch_new_response_reaction(void* pending, i32 is_throw) {
   const u32 reaction = porf_alloc(PORF_REACTION_SIZE, 0);
   *(u64*)(MEM + reaction + PORF_REACTION_HANDLER) = (u64)(uintptr_t)pending;
@@ -1590,7 +1496,6 @@ int porf_native_fetch_read_value(jsval value, const char** out_buf, size_t* out_
 `);
   }
 
-  const usesTimers = !prefs.nativeFetch && (funcByName.has('setTimeout') || funcByName.has('setInterval'));
   if (usesTimers) {
     const runJobs = funcByName.get('__Porffor_promise_runJobs');
     const drainJobs = runJobs ? `(void)${fnSym(runJobs)}(${runJobs.params.length === 0 ? '' : 'JV_UNDEFINED, JV_UNDEFINED'});` : '(void)0;';
@@ -1663,10 +1568,14 @@ u32 porf_timer_set(jsval callback, jsval args, jsval delay_value, i32 repeat) {
   timer->callback_root = porf_gc_native_root_add(callback.val, callback.type);
   timer->args_root = porf_gc_native_root_add(args.val, args.type);
   timer->interval = delay_ms;
-  timer->deadline = porf_performance_now() + delay_ms;
   timer->repeat = repeat != 0;
   timer->active = 1;
   porf_timers_active++;
+${prefs.nativeFetch
+  ? (prefs.eventLoop
+    ? '  porf_native_fetch_timer_start(id, (i32)delay_ms, timer->repeat ? (i32)delay_ms : 0);'
+    : '  // event loop disabled (no --event-loop): timer never fires')
+  : '  timer->deadline = porf_performance_now() + delay_ms;'}
   return id;
 }
 
@@ -1674,11 +1583,33 @@ void porf_timer_clear(jsval timer_value) {
   if (timer_value.type != ${TYPES.number}) return;
   const u32 id = (u32)timer_value.val;
   for (u32 i = 0; i < porf_timers_len; i++) {
-    if (porf_timers[i].active && porf_timers[i].id == id) { porf_timer_release(porf_timers + i); return; }
+    if (porf_timers[i].active && porf_timers[i].id == id) {
+      porf_timer_release(porf_timers + i);
+${prefs.nativeFetch && prefs.eventLoop ? '      porf_native_fetch_timer_clear(id);' : ''}
+      return;
+    }
   }
 }
 
-// fire timers in deadline order until none are left, sleeping in between. callbacks may add
+// never touch the record after the call: a callback that adds a timer can realloc the table
+static void porf_timer_fire(u32 id) {
+  porf_timer_record* timer = NULL;
+  for (u32 i = 0; i < porf_timers_len; i++) {
+    if (porf_timers[i].active && porf_timers[i].id == id) { timer = porf_timers + i; break; }
+  }
+  if (!timer) return;
+
+  const jsval callback = timer->callback;
+  const jsval args = timer->args;
+  if (!timer->repeat) porf_timer_release(timer);
+
+  (void)porf_call_dynamic_arr(callback, JV_UNDEFINED, JV_UNDEFINED, args);
+  ${drainJobs}
+}
+
+${prefs.nativeFetch ? `void porf_native_fetch_fire_timer(u32 id) { porf_timer_fire(id); }` : ''}
+
+${!prefs.nativeFetch ? `// fire timers in deadline order until none are left, sleeping in between. callbacks may add
 // or clear timers, so the earliest is re-picked every round
 static void porf_timers_run(void) {
   while (porf_timers_active > 0) {
@@ -1700,16 +1631,11 @@ static void porf_timers_run(void) {
       nanosleep(&ts, NULL);
     }
 
-    const jsval callback = next->callback;
-    const jsval args = next->args;
     if (next->repeat) next->deadline = porf_performance_now() + next->interval;
-      else porf_timer_release(next);
-
-    (void)porf_call_dynamic_arr(callback, JV_UNDEFINED, JV_UNDEFINED, args);
-    ${drainJobs}
+    porf_timer_fire(next->id);
   }
 }
-`);
+` : ''}`);
   }
 
   if (entry && !prefs.nativeFetch) {
@@ -4492,8 +4418,6 @@ static _Thread_local int porf_thread_worker = 0;
 static void (*porf_promise_run_coro_reaction_impl)(u32) = NULL;
 static void (*porf_native_fetch_run_response_reaction_impl)(u32) = NULL;
 
-static u32 porf_native_fetch_set_timer(jsval callback, jsval args, jsval delay_value, i32 repeat);
-static void porf_native_fetch_clear_timer(jsval timer);
 ${usesThreads ? `static void porf_thread_spawn(f64 fnv, i32 fnt, f64 argsv, i32 argst, f64 promv, i32 promt);
 static void porf_thread_yield(void);
 static void porf_thread_fence(void);

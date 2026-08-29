@@ -101,26 +101,6 @@ class Headers {
   }
 }
 
-function setTimeout(callback, delay = 0, ...args) {
-  let id = 0;
-  Porffor.c`id = (i32)porf_native_fetch_set_timer(callback, args, delay, 0);`;
-  return id;
-}
-
-function clearTimeout(timer) {
-  Porffor.c`porf_native_fetch_clear_timer(timer);`;
-}
-
-function setInterval(callback, delay = 0, ...args) {
-  let id = 0;
-  Porffor.c`id = (i32)porf_native_fetch_set_timer(callback, args, delay, 1);`;
-  return id;
-}
-
-function clearInterval(timer) {
-  clearTimeout(timer);
-}
-
 class Blob {
   constructor(parts = []) {
     this._text = '';
