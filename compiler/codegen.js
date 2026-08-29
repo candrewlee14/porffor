@@ -4877,7 +4877,7 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
         const prettyName = name.slice(2).replace('_prototype_', '.prototype.');
         if (t === TYPES.array) {
           emitIf(func, Bin('!=', T.i32, JvType(thisRef()), Const(T.i32, TYPES.array)),
-            () => assign(func, thisRef(), builtinCall(func, '__Array_from', [ thisRef(), valUndefined(), valUndefined() ])));
+            () => assign(func, thisRef(), builtinCall(func, '__Porffor_array_fromArrayLike', [ thisRef(), valUndefined(), valUndefined() ])));
         } else if (t === TYPES.string) {
           emitIf(func, Bin('!=', T.i32, JvType(thisRef()), Const(T.i32, TYPES.string)), () => {
             const nonNullish = () => internalThrow(func, 'TypeError', `${prettyName} expects 'this' to be non-nullish`);

@@ -35,7 +35,54 @@ export const Array = function (...args: any[]): any[] {
 export const __Array_isArray = (x: unknown): boolean =>
   Porffor.type(x) == Porffor.TYPES.array;
 
+// 23.1.2.1 Array.from
+// https://tc39.es/ecma262/#sec-array.from
+// probes @@iterator inline rather than via __Porffor_iterator_get, because Array.from must fall
+// back to the array-like path when there is no @@iterator, where _iterator_get throws
 export const __Array_from = (arg: any, mapFn: any, thisArg: any = undefined): any[] => {
+  if (arg == null) throw new TypeError('Argument cannot be nullish');
+  if (Porffor.fastAnd(
+    Porffor.type(mapFn) != Porffor.TYPES.undefined,
+    Porffor.type(mapFn) != Porffor.TYPES.function
+  )) throw new TypeError('Called Array.from with a non-function mapFn');
+
+  // only a value codegen does not iterate inline can carry a user @@iterator
+  if (Porffor.fastAnd(
+    __Porffor_object_isObject(arg),
+    Porffor.type(arg) != Porffor.TYPES.array,
+    Porffor.type(arg) != Porffor.TYPES.set,
+    Porffor.type(arg) != Porffor.TYPES.map,
+    Porffor.type(arg) != Porffor.TYPES.__porffor_generator,
+    Porffor.fastOr(
+      Porffor.type(arg) < Porffor.TYPES.uint8clampedarray,
+      Porffor.type(arg) > Porffor.TYPES.float64array
+    )
+  )) {
+    const method: any = arg[Symbol.iterator];
+    if (Porffor.type(method) == Porffor.TYPES.function) {
+      const iterator: any = method.call(arg);
+      if (!__Porffor_object_isObject(iterator)) throw new TypeError('Iterator is not an object');
+
+      const out: any[] = Porffor.array.new(4);
+      let i: i32 = 0;
+      while (true) {
+        const result: any = __Porffor_iterator_next(iterator);
+        if (result.done) break;
+
+        const v: any = result.value;
+        out[i] = Porffor.type(mapFn) == Porffor.TYPES.function ? mapFn.call(thisArg, v, i) : v;
+        i++;
+      }
+
+      out.length = i;
+      return out;
+    }
+  }
+
+  return __Porffor_array_fromArrayLike(arg, mapFn, thisArg);
+};
+
+export const __Porffor_array_fromArrayLike = (arg: any, mapFn: any, thisArg: any = undefined): any[] => {
   if (arg == null) throw new TypeError('Argument cannot be nullish');
 
   const out: any[] = Porffor.array.new(4);
@@ -43,6 +90,8 @@ export const __Array_from = (arg: any, mapFn: any, thisArg: any = undefined): an
     Porffor.type(arg) == Porffor.TYPES.array,
     (Porffor.type(arg) | 0b10000000) == Porffor.TYPES.bytestring,
     Porffor.type(arg) == Porffor.TYPES.set,
+    Porffor.type(arg) == Porffor.TYPES.map,
+    Porffor.type(arg) == Porffor.TYPES.__porffor_generator,
     Porffor.fastAnd(Porffor.type(arg) >= Porffor.TYPES.uint8clampedarray, Porffor.type(arg) <= Porffor.TYPES.float64array)
   )) {
     let i: i32 = 0;
