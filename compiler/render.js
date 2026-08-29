@@ -330,6 +330,10 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
   // labels are only emitted when goto'd
   const loopStack = [];
   const breakStack = [];
+  // try nesting at each break/continue target, so a jump that leaves try frames unwinds
+  // porf_try_depth the way return does. a plain `break` out of a try used to leak it
+  const breakTryDepth = [];
+  const loopTryDepth = [];
   let activeTryDepth = 0;
   // try nesting at each labelled block/loop, so a break/continue that leaves try frames
   // can unwind porf_try_depth the way return does
@@ -622,13 +626,17 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
         else emit(`${ind()}while (1) {\n`);
         loopStack.push(label);
         breakStack.push(label);
+        loopTryDepth.push(activeTryDepth);
+        breakTryDepth.push(activeTryDepth);
         if (label) labelTryDepth.set(label, activeTryDepth);
         depth++;
         renderStmts(stmts);
         if (label && usedLabels.has(label + '_c')) emit(`${ind()}${sanitize(label)}_c:;\n`);
         depth--;
         breakStack.pop();
+        breakTryDepth.pop();
         loopStack.pop();
+        loopTryDepth.pop();
         emit(`${ind()}}\n`);
         if (label && usedLabels.has(label + '_b')) emit(`${ind()}${sanitize(label)}_b:;\n`);
         return;
@@ -639,7 +647,10 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
           unwindTries(node[N_A]);
           usedLabels.add(node[N_A] + '_b');
           emit(`${ind()}goto ${sanitize(node[N_A])}_b;\n`);
-        } else emit(`${ind()}break;\n`);
+        } else {
+          unwindToDepth(breakTryDepth[breakTryDepth.length - 1]);
+          emit(`${ind()}break;\n`);
+        }
         return;
 
       case K.Continue:
@@ -647,7 +658,10 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
           unwindTries(node[N_A]);
           usedLabels.add(node[N_A] + '_c');
           emit(`${ind()}goto ${sanitize(node[N_A])}_c;\n`);
-        } else emit(`${ind()}continue;\n`);
+        } else {
+          unwindToDepth(loopTryDepth[loopTryDepth.length - 1]);
+          emit(`${ind()}continue;\n`);
+        }
         return;
 
       case K.Block: {
@@ -700,6 +714,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
         const subjCode = isType && subj[N_TYPE] === T.jsval ? `porf_jv_type(${rx(subj, P_COMMA)})` : rx(subj, P_COMMA);
         emit(`${ind()}switch (${subjCode}) {\n`);
         breakStack.push(null);
+        breakTryDepth.push(activeTryDepth);
         depth++;
         for (const [vals, stmts, fallthrough] of kept) {
           emit(ind());
@@ -716,6 +731,7 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
         }
         depth--;
         breakStack.pop();
+        breakTryDepth.pop();
         emit(`${ind()}}\n`);
         return;
       }
@@ -788,12 +804,13 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
     }
   };
 
-  const unwindTries = label => {
-    const target = labelTryDepth.get(label);
+  const unwindToDepth = target => {
     if (target == null) return;
     const leaving = activeTryDepth - target;
     if (leaving > 0) emit(`${ind()}porf_try_depth -= ${leaving};\n`);
   };
+
+  const unwindTries = label => unwindToDepth(labelTryDepth.get(label));
 
   const renderFunc = f => {
     const ret = CT[f.retType];
@@ -802,6 +819,8 @@ export default ({ funcs, data = [], globals = [], entry = null, prefs = {}, used
     depth = 1;
     activeTryDepth = 0;
     labelTryDepth.clear();
+    breakTryDepth.length = 0;
+    loopTryDepth.length = 0;
     loopStack.length = 0;
     usedLabels = new Set();
     if (needsCoro(f)) emit(`  porf_coro_prologue();\n`);
