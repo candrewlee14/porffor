@@ -10,6 +10,10 @@ const f64FromBytes = bytes => {
   return floats[0];
 };
 
+// a builtin constructor's static methods, by constructor name. filled by object() below so it is
+// exactly the set compile-time name resolution serves, and read by __Porffor_object_addStatics
+const builtinStatics = new Map();
+
 export const BuiltinVars = ({ builtinFuncs }) => {
   const _ = Object.create(null);
   _.undefined = () => JvConst(TYPES.undefined, 0);
@@ -39,6 +43,8 @@ export const BuiltinVars = ({ builtinFuncs }) => {
       : name.startsWith('__') && name.endsWith('_prototype') ? 'proto' : null;
 
     const existingFunc = builtinFuncs[name];
+    // same test propValue uses, so only real function statics are recorded
+    if (existingFunc) builtinStatics.set(name, Object.keys(props).filter(x => (prefix + x) in builtinFuncs));
 
     const getName = '#get_' + name;
     builtinFuncs[getName] = existingFunc ? {
@@ -717,6 +723,39 @@ return sign * (i64)((((u64)*(u32*)(MEM + ptr + 4)) << 32) + (u64)*(u32*)(MEM + p
     retType: T.none,
     returnType: TYPES.undefined,
     body: [ RawC('porf_gc_collect_impl(0);', false) ]
+  };
+
+  // a constructor's statics exist only as compile-time name resolution, so reading one off a
+  // value (`const A = Array; A.isArray`) found nothing. __Porffor_object_underlying calls this
+  // when it first materializes a function's property store. only constructors the program
+  // actually used as a value get a branch, so programs that never do pay nothing
+  _.__Porffor_object_addStatics = {
+    params: [ { name: 'fn', type: T.jsval }, { name: 'underlying', type: T.jsval } ],
+    retType: T.none,
+    returnType: TYPES.undefined,
+    body: ({ includeBuiltin, funcRefPtr, makeString, onFinalize, funcIsIndirect }) => {
+      includeBuiltin('__Porffor_object_fastAdd');
+
+      const adds = [];
+      onFinalize(() => {
+        adds.length = 0;
+        for (const [ ctor, statics ] of builtinStatics) {
+          if (!funcIsIndirect(ctor)) continue;
+
+          const props = statics.map(key => Call('__Porffor_object_fastAdd', [
+            Local('underlying', T.jsval),
+            makeString(key),
+            Box(funcRefPtr(`__${ctor}_${key}`), Const(T.i32, TYPES.function)),
+            Const(T.i32, 0b1010) // writable, configurable, not enumerable
+          ], T.none));
+          if (props.length === 0) continue;
+
+          adds.push(If(Bin('==', T.i32, JvPtr(Local('fn', T.jsval)), funcRefPtr(ctor)), props));
+        }
+      });
+
+      return [ BlockStmt(adds) ];
+    }
   };
 
   // allow non-comptime redefinition later in precompiled

@@ -366,7 +366,6 @@ const isNode = v => Array.isArray(v) && v.length === 6 && typeof v[0] === 'numbe
 const isComptimeFlag = v => v && typeof v === 'object' && !Array.isArray(v) && v.__porfComptimeFlag;
 const resolveComptimeFlag = (h, kind, value) =>
   kind === 'hasFunc' ? h.hasFunc(value) :
-  kind === 'hasFuncValue' ? h.funcIsIndirect(value) :
   h.usesAnyType([ value ]);
 
 // the dynamic resolution pass walks the reconstructed IR tree, threading the codegen helpers \`h\`:
