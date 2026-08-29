@@ -3893,6 +3893,10 @@ const generateTryCatch = (scope, decl) => {
   if (decl.handler) {
     const param = decl.handler.param;
     const catchBody = collect(scope, () => {
+      // a forced return travelling as a tagged throw is not catchable; keep it propagating
+      if (scope.generator) emitIf(scope, Call('porf_ret_pending_peek', [], T.i32),
+        () => stmt(scope, Throw(Local(tmpName, T.jsval))));
+
       if (param) generateVarDstr(scope, 'let', param, { type: 'Identifier', name: tmpName }, undefined, false);
       genStmt(scope, decl.handler.body);
     });
@@ -3925,7 +3929,11 @@ const generateTryFinally = (scope, decl) => {
 
   // anything still escaping - no handler, or a throw from the handler - lands here
   const onThrow = collect(scope, () => {
-    stmt(scope, Assign(Local(stateName, T.i32), Const(T.i32, 2)));
+    // state 1 is "pending return", which the dispatch below already re-issues through any
+    // enclosing finalizer - so a forced return only has to arrive tagged
+    stmt(scope, Assign(Local(stateName, T.i32), scope.generator
+      ? Select(Call('porf_ret_pending_take', [], T.i32), Const(T.i32, 1), Const(T.i32, 2))
+      : Const(T.i32, 2)));
     stmt(scope, Assign(Local(valueName, T.jsval), Local(escName, T.jsval)));
   });
 

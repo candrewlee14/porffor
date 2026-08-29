@@ -1126,15 +1126,13 @@ static porf_coro_call* porf_coro_call_new(u32 idx, jsval callee, u32 env, jsval 
   return call;
 }
 
-static i32 porf_coro_call_step(porf_coro_call* call, jsval value, i32 is_throw) {
+static i32 porf_coro_call_step(porf_coro_call* call, jsval value, i32 mode) {
   if (!call->started) {
     call->started = 1;
     return porf_coro_enter(&call->coro, porf_coro_call_thunk, call);
   }
 
-  return is_throw ?
-    porf_coro_resume_throw(&call->coro, value) :
-    porf_coro_resume(&call->coro, value);
+  return porf_coro_resume_mode(&call->coro, value, mode);
 }
 
 static void porf_promise_run_coro_reaction_coro(u32 reaction) {
@@ -1190,7 +1188,7 @@ static porf_coro_call* porf_coro_unbox(jsval gen) {
 // suspend point, 2 = return (force completion with the value). returns 1 once done.
 	${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode) {
 	  porf_coro_call* call = porf_coro_unbox(gen);
-	  if (mode == 2 || call->coro.state == 3) {
+	  if (call->coro.state == 3 || (mode == 2 && call->coro.state != 2)) {
 	    if (call->coro.state != 3) {
 	      porf_coro_live_remove(&call->coro);
 	      porf_coro_stack_free(&call->coro);
@@ -1208,7 +1206,7 @@ static porf_coro_call* porf_coro_unbox(jsval gen) {
   // sync .next/.throw/.return driver has no out-promise to settle.
   const i32 try_idx = porf_try_depth++;
   if (_setjmp(porf_try_stack[try_idx]) == 0) {
-    const i32 done = porf_coro_call_step(call, value, mode == 1);
+    const i32 done = porf_coro_call_step(call, value, mode);
     porf_try_depth = try_idx;
     return done;
   }
@@ -1219,6 +1217,11 @@ static porf_coro_call* porf_coro_unbox(jsval gen) {
   porf_coro_live_remove(&call->coro);
   porf_coro_stack_free(&call->coro);
   call->coro.state = 3;
+  // a forced return that crossed no finalizer arrives here as a tagged throw: complete with it
+  if (porf_ret_pending_take()) {
+    call->result = porf_exception;
+    return 1;
+  }
   porf_throw(porf_exception);
 }
 
@@ -4320,6 +4323,7 @@ typedef struct porf_fiber {
   int parked;
   struct porf_fiber* park_next;
   void* home_q;
+  i32 fiber_ret_pending;
 } porf_fiber;
 
 static _Thread_local porf_fiber* porf_fiber_current = NULL;
@@ -4382,6 +4386,7 @@ static inline jmp_buf* porf_fiber_try_ensure(void) {
 #define porf_try_stack (porf_fiber_try_ensure())
 #define porf_try_depth (porf_fiber_self()->fiber_try_depth)
 #define porf_exception (porf_fiber_self()->fiber_exception)
+#define porf_ret_pending (porf_fiber_self()->fiber_ret_pending)
 
 ` : ''}
 ${prefs.nativeFetch ? `typedef struct NativeFetchResponseParts {
@@ -4664,9 +4669,15 @@ PORF_UN(u16) PORF_UN(u32) PORF_UN(u64) PORF_UN(f32) PORF_UN(f64)
 ${usesThreads ? '' : `${st}jmp_buf porf_try_stack[256];
 ${st}i32 porf_try_depth = 0;
 ${st}jsval porf_exception = {0.0, ${TYPES.undefined}};
+${st}i32 porf_ret_pending = 0;
 `}\
 ${toStr ? `jsval ${toStr}(jsval);
 ` : ''}\
+// a forced return (generator .return()) travels as an exception carrying this tag. it is live
+// only between porf_throw and the next landing pad, where the finally lowering consumes it
+${st}i32 porf_ret_pending_peek(void) { return porf_ret_pending; }
+${st}i32 porf_ret_pending_take(void) { const i32 r = porf_ret_pending; porf_ret_pending = 0; return r; }
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((cold, noinline, noreturn))
 #endif
@@ -5088,6 +5099,7 @@ typedef struct porf_coro {
   jsval channel;          // value (or thrown exception) crossing the boundary
   i32 state;              // 0 idle, 1 running, 2 suspended, 3 done
   i32 throw_pending;      // resume delivers channel as a throw at the await
+  i32 ret_pending;        // resume delivers channel as a forced return at the await
   i32 entry_try_depth;    // porf_try_depth when the coroutine started
   i32 saved_try_depth;    // porf_try_depth at suspension
   jmp_buf* try_save;      // try-stack entries [entry..saved) opened inside
@@ -5564,7 +5576,12 @@ static jsval porf_coro_suspend(jsval out) {
     _longjmp(c->caller_pt, 1);
   }
 #endif
-  // resumed: stack + try entries restored; deliver value or throw
+  // resumed: stack + try entries restored; deliver value, throw, or forced return
+  if (c->ret_pending) {
+    c->ret_pending = 0;
+    porf_ret_pending = 1;
+    porf_throw(c->channel);
+  }
   if (c->throw_pending) {
     c->throw_pending = 0;
     porf_throw(c->channel);
@@ -5573,12 +5590,13 @@ static jsval porf_coro_suspend(jsval out) {
 }
 
 __attribute__((noinline))
-static int porf_coro_resume_inner(porf_coro* c, jsval in, i32 is_throw) {
+static int porf_coro_resume_inner(porf_coro* c, jsval in, i32 mode) {
   if (c->state != 2) porf_unreachable("resume of non-suspended coroutine");
   porf_coro_live_remove(c);
   c->sp = 0;
   c->channel = in;
-  c->throw_pending = is_throw;
+  c->throw_pending = (mode == 1);
+  c->ret_pending = (mode == 2);
   c->state = 1;
   volatile i32 my_try = porf_try_depth;
   porf_coro_restore_try_stack(c);
@@ -5594,6 +5612,7 @@ static int porf_coro_resume_inner(porf_coro* c, jsval in, i32 is_throw) {
 }
 static int porf_coro_resume(porf_coro* c, jsval in) { return porf_coro_resume_inner(c, in, 0); }
 static int porf_coro_resume_throw(porf_coro* c, jsval err) { return porf_coro_resume_inner(c, err, 1); }
+static int porf_coro_resume_mode(porf_coro* c, jsval v, i32 mode) { return porf_coro_resume_inner(c, v, mode); }
 
 static jsval porf_await(jsval v) {
 ${usesThreads ? `\
